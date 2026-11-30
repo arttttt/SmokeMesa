@@ -1,0 +1,60 @@
+From 77f308d7c655861dd5216863a8eafcd84d430400 Mon Sep 17 00:00:00 2001
+From: Mister Blue <mstrbl384@proton.me>
+Date: Mon, 30 Nov 2026 05:41:52 +0000
+Subject: [PATCH] tegra: drop optional hooks that the GPU driver does not
+ implement
+
+The tegra context sets every hook of pipe_context and forwards each
+call to the GPU context. Some of these hooks are optional, and callers
+test them for NULL before using them. nouveau leaves several of them
+unset (fence_server_sync, create_fence_fd, create_batch_query,
+get_timestamp, set_device_reset_callback, dump_debug_state and
+generate_mipmap), so through tegra the callers found a hook and called
+a NULL function pointer.
+
+glWaitSync() crashed this way in dEQP-GLES3.functional.fence_sync.
+wait_sync_* on Jetson Nano (GM20B).
+
+Leave the optional hooks unset when the GPU context does not implement
+them.
+
+Assisted-by: Claude (Opus 5.5)
+
+diff --git a/src/gallium/drivers/tegra/tegra_context.c b/src/gallium/drivers/tegra/tegra_context.c
+index 865a3deb7a3..2caa033c404 100644
+--- a/src/gallium/drivers/tegra/tegra_context.c
++++ b/src/gallium/drivers/tegra/tegra_context.c
+@@ -1416,6 +1416,33 @@ tegra_screen_context_create(struct pipe_screen *pscreen, void *priv,
+    context->base.delete_image_handle = tegra_delete_image_handle;
+    context->base.make_image_handle_resident = tegra_make_image_handle_resident;
+ 
++   /*
++    * Callers test the optional hooks for NULL before using them. Drop the
++    * ones that the GPU driver does not implement, instead of forwarding the
++    * calls to a NULL function pointer.
++    */
++#define TEGRA_DROP_IF_MISSING(hook) \
++   if (!context->gpu->hook)         \
++      context->base.hook = NULL
++
++   TEGRA_DROP_IF_MISSING(create_batch_query);
++   TEGRA_DROP_IF_MISSING(create_fence_fd);
++   TEGRA_DROP_IF_MISSING(fence_server_sync);
++   TEGRA_DROP_IF_MISSING(get_timestamp);
++   TEGRA_DROP_IF_MISSING(get_device_reset_status);
++   TEGRA_DROP_IF_MISSING(set_device_reset_callback);
++   TEGRA_DROP_IF_MISSING(dump_debug_state);
++   TEGRA_DROP_IF_MISSING(emit_string_marker);
++   TEGRA_DROP_IF_MISSING(generate_mipmap);
++   TEGRA_DROP_IF_MISSING(create_texture_handle);
++   TEGRA_DROP_IF_MISSING(delete_texture_handle);
++   TEGRA_DROP_IF_MISSING(make_texture_handle_resident);
++   TEGRA_DROP_IF_MISSING(create_image_handle);
++   TEGRA_DROP_IF_MISSING(delete_image_handle);
++   TEGRA_DROP_IF_MISSING(make_image_handle_resident);
++
++#undef TEGRA_DROP_IF_MISSING
++
+    return &context->base;
+ 
+ destroy:

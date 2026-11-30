@@ -18,4 +18,4 @@ patches/0017-nir-reserve-clone-map.patch
 patches/0018-tegra-balance-sampler-view-references.patch
 patches/0019-tegra-release-display-handle.patch
 patches/0020-tegra-close-screen-fds.patch
-patches/0021-tegra-forward-supported-reset-hooks.patch
+patches/0021-tegra-drop-unsupported-context-hooks.patch
