@@ -38,14 +38,31 @@ libffi-dev, wayland-protocols ≥ 1.49 and a **host** wayland-scanner
 matching the sysroot's Wayland version. Keep host and target tools separate.
 
 ```sh
-export ARM_SYSROOT="$HOME/DATA/projects/SmokeMainline/.smoke/mesa/sysroot"
-./build.sh --build
+export ARM_SYSROOT="$HOME/DATA/projects/SmokeMesa/.smoke/armhf-deb"
+./build.sh --build --debian
+# Use the directory printed on the last line.
+export SMOKE_MESA_DEBS=$(./scripts/pack-debian.sh /path/to/debian.XXXXXXXX)
 ```
 
-The printed desktop directory contains the private EGL vendor library,
-GBM backend, Gallium driver, checksums and revision record. Copy the
-whole directory as `/opt/smokemainline/mesa` for the SmokeMainline GNOME
-service. System libraries remain installed.
+The Debian profile also needs X11, X11-XCB, Xext, Xfixes, Xrandr, Xxf86vm,
+xshmfence, X11 protocol headers and XCB development files for DRI3, GLX,
+Present, RandR, Render, Shape, SHM, Sync and XFixes. It builds Wayland,
+GLX, EGL, GBM, Nouveau, Tegra and the softpipe fallback. Packaging uses
+Docker and the `debian:bookworm-slim` image. It leaves GLVND in place.
+
+Use the printed package directory as `SMOKE_MESA_DEBS` for
+[SmokeMainline](https://github.com/arttttt/SmokeMainline/blob/patches/DEBIAN.md).
+On an existing Debian 13 armhf system, copy the directory to the tablet,
+stop the graphical session and run these commands from that directory.
+
+```sh
+sha256sum --check SHA256SUMS
+apt-get --no-remove --no-install-recommends install ./*.deb
+```
+
+The five packages install SmokeMesa in Debian's standard multiarch
+paths. All compositors and clients use those libraries by default.
+`./build.sh --build` still produces a standalone Wayland test directory.
 
 For the minimal boot runtime, point `SMOKE_MAINLINE` at a clean checkout
 of [SmokeMainline](https://github.com/arttttt/SmokeMainline) containing
