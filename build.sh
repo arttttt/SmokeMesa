@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 usage() {
-    echo 'Usage: ./build.sh [--check | --prepare | --build] [--boot] [--ref REV] [--mesa mesa-X.Y.Z]'
+    echo 'Usage: ./build.sh [--check | --prepare | --build] [--boot | --debian] [--ref REV] [--mesa mesa-X.Y.Z]'
 }
 action= profile=desktop ref=HEAD override=
 while (( $# )); do
@@ -13,18 +13,21 @@ while (( $# )); do
             (( $# >= 2 )) || { usage >&2; exit 2; }
             if [[ $1 == --ref ]]; then ref=$2; else override=$2; fi
             shift ;;
-        --boot) profile=boot ;;
+        --boot|--debian)
+            [[ $profile == desktop ]] || { usage >&2; exit 2; }
+            profile=${1#--} ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
     esac
     shift
 done
 if [[ -z $action && -t 0 ]]; then
-    printf '%s\n' '1  Check the patch queue' '2  Prepare sources' '3  Build desktop Mesa' '4  Build boot Mesa'
+    printf '%s\n' '1  Check the patch queue' '2  Prepare sources' '3  Build desktop Mesa' '4  Build boot Mesa' '5  Stage system Mesa for Debian armhf'
     read -r -p '> ' choice
     case "$choice" in
         1) action=--check ;; 2) action=--prepare ;;
         3) action=--build ;; 4) action=--build; profile=boot ;;
+        5) action=--build; profile=debian ;;
         *) exit 2 ;;
     esac
 fi

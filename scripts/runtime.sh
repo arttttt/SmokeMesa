@@ -33,22 +33,41 @@ stage=stage
 platform=
 glvnd=disabled
 gles1=disabled
-if [[ $profile == desktop ]]; then
-    build=build-desktop
-    stage=stage-desktop
+libdir=lib
+glx=disabled
+native=surfaceless
+drivers=nouveau,tegra
+if [[ $profile != boot ]]; then
+    build=build-$profile
+    stage=stage-$profile
     platform=wayland
     glvnd=enabled
     # GTK 4.18 omits EGL_RENDERABLE_TYPE. Its EGL default requires the ES 1 bit.
     gles1=enabled
 fi
-meson setup --reconfigure "$build" "$src" --cross-file armhf.ini --prefix=/usr --libdir=lib \
+if [[ $profile == debian ]]; then
+    platform=x11,wayland
+    native=auto
+    glx=dri
+    libdir=lib/arm-linux-gnueabihf
+    drivers+=,softpipe
+    stage=$(mktemp -d "$work"/debian.XXXXXXXX)
+fi
+meson setup --reconfigure "$build" "$src" --cross-file armhf.ini --prefix=/usr --libdir="$libdir" \
     --buildtype=minsize --strip --wrap-mode=nofallback -Db_ndebug=true \
-    -Dplatforms="$platform" -Degl-native-platform=surfaceless -Dglx=disabled -Dglvnd="$glvnd" \
+    -Dplatforms="$platform" -Degl-native-platform="$native" -Dglx="$glx" -Dglvnd="$glvnd" \
     -Degl=enabled -Dgbm=enabled -Dgles2=enabled -Dgles1="$gles1" \
-    -Dgallium-drivers=nouveau,tegra -Dvulkan-drivers= -Dllvm=disabled \
+    -Dgallium-drivers="$drivers" -Dvulkan-drivers= -Dllvm=disabled \
     -Dgallium-va=disabled -Dlibunwind=disabled -Dlmsensors=disabled \
     -Dzstd=disabled -Dshared-glapi=enabled
 ninja -C "$build" -j "${JOBS:-6}"
+if [[ $profile == debian ]]; then
+    DESTDIR="$stage" meson install -C "$build" --no-rebuild
+    cp revision "$stage/"
+    cp -a "$src/licenses" "$src/docs/license.rst" "$stage/"
+    echo "Debian Mesa: $stage"
+    exit 0
+fi
 DESTDIR="$work/$stage" meson install -C "$build" --no-rebuild
 if [[ $glvnd == enabled ]]; then
     out=$(mktemp -d "$work"/desktop.XXXXXXXX)
