@@ -1,0 +1,84 @@
+Subject: [PATCH] nvc0: use coherent mappings for internal screen storage on SoCs
+
+On a non-snooping SoC, even a small draw can trigger a full CPU cache
+clean for each GART object on its validation list. These allocations
+hold internal shader code, thread-local storage, uniforms, the polygon
+cache and descriptor tables. The GPU populates them via commands.
+
+Use the existing allocation policy for coherent mappings on supported
+SoCs. Keep the placement bits passed to PUSH_REF1 and all fence handling
+unchanged. This does not affect user buffers, imported objects or scanout.
+
+--- a/src/gallium/drivers/nouveau/nvc0/nvc0_screen.c
++++ b/src/gallium/drivers/nouveau/nvc0/nvc0_screen.c
+@@ -648,6 +648,23 @@
+    return nve4_screen_compute_setup(screen, screen->base.pushbuf);
+ }
+ 
++/* These allocations hold GPU-internal state and are never exported.
++ * A cached CPU mapping would require syncing all their pages for each
++ * submission, even when only the GPU has touched them.
++ */
++static uint32_t
++nvc0_screen_storage_flags(struct nvc0_screen *screen)
++{
++   uint32_t flags = NV_VRAM_DOMAIN(&screen->base);
++
++   if (flags == NOUVEAU_BO_GART &&
++       screen->base.device->info.type == NV_DEVICE_TYPE_SOC &&
++       screen->base.drm->version >= 0x01000202)
++      flags |= NOUVEAU_BO_COHERENT;
++
++   return flags;
++}
++
+ static int
+ nvc0_screen_resize_tls_area(struct nvc0_screen *screen,
+                             uint32_t lpos, uint32_t lneg, uint32_t cstack)
+@@ -667,8 +684,8 @@
+ 
+    size = align(size, 1 << 17);
+ 
+-   ret = nouveau_bo_new(screen->base.device, NV_VRAM_DOMAIN(&screen->base), 1 << 17, size,
+-                        NULL, &bo);
++   ret = nouveau_bo_new(screen->base.device, nvc0_screen_storage_flags(screen),
++                        1 << 17, size, NULL, &bo);
+    if (ret)
+       return ret;
+ 
+@@ -690,7 +707,7 @@
+    struct nouveau_bo *bo;
+    int ret;
+ 
+-   ret = nouveau_bo_new(screen->base.device, NV_VRAM_DOMAIN(&screen->base),
++   ret = nouveau_bo_new(screen->base.device, nvc0_screen_storage_flags(screen),
+                         1 << 17, size, NULL, &bo);
+    if (ret)
+       return ret;
+@@ -1026,7 +1043,7 @@
+       FAIL_SCREEN_INIT("Error allocating TEXT area: %d\n", ret);
+ 
+    /* 6 user uniform areas, 6 driver areas, and 1 for the runout */
+-   ret = nouveau_bo_new(dev, NV_VRAM_DOMAIN(&screen->base), 1 << 12, 13 << 16, NULL,
++   ret = nouveau_bo_new(dev, nvc0_screen_storage_flags(screen), 1 << 12, 13 << 16, NULL,
+                         &screen->uniform_bo);
+    if (ret)
+       FAIL_SCREEN_INIT("Error allocating uniform BO: %d\n", ret);
+@@ -1081,7 +1098,7 @@
+    PUSH_DATA (push, 0xff << 24);
+ 
+    if (screen->eng3d->oclass < GM107_3D_CLASS) {
+-      ret = nouveau_bo_new(dev, NV_VRAM_DOMAIN(&screen->base), 1 << 17, 1 << 20, NULL,
++      ret = nouveau_bo_new(dev, nvc0_screen_storage_flags(screen), 1 << 17, 1 << 20, NULL,
+                            &screen->poly_cache);
+       if (ret)
+          FAIL_SCREEN_INIT("Error allocating poly cache BO: %d\n", ret);
+@@ -1092,7 +1109,7 @@
+       PUSH_DATA (push, 3);
+    }
+ 
+-   ret = nouveau_bo_new(dev, NV_VRAM_DOMAIN(&screen->base), 1 << 17, 1 << 17, NULL,
++   ret = nouveau_bo_new(dev, nvc0_screen_storage_flags(screen), 1 << 17, 1 << 17, NULL,
+                         &screen->txc);
+    if (ret)
+       FAIL_SCREEN_INIT("Error allocating txc BO: %d\n", ret);
