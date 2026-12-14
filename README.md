@@ -75,8 +75,14 @@ recipe commit and matching build dependencies.
 
 The first entry carries [Mesa !45355](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45355).
 The next three address coherent GART slab mappings, explicit block-linear
-scanout and clipped clears. They use the device type and layout capabilities
-without checking a tablet model.
+scanout and clipped clears. Patches 0005 and 0006 request coherent mappings
+for tiled images and internal NVC0 storage allocated in GART on supported
+SoCs. This reduces repeated cache maintenance on command submission.
+
+The desktop build enables GLES 1 for EGL configuration selection. GTK 4.18
+omits `EGL_RENDERABLE_TYPE`, whose default requires the ES 1 bit. Without
+it, Wayland clients can silently fall back to Cairo. Check the renderer
+inside a GTK application as well as in the compositor.
 
 With the [diagnostic client](https://github.com/arttttt/SmokeMainline/blob/patches/scripts/mesa-probe.c),
 check `--buffers`, `--scissor` and `--stencil block` against the Tegra DRM

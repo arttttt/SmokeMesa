@@ -32,16 +32,19 @@ build=build
 stage=stage
 platform=
 glvnd=disabled
+gles1=disabled
 if [[ $profile == desktop ]]; then
     build=build-desktop
     stage=stage-desktop
     platform=wayland
     glvnd=enabled
+    # GTK 4.18 omits EGL_RENDERABLE_TYPE. Its EGL default requires the ES 1 bit.
+    gles1=enabled
 fi
 meson setup --reconfigure "$build" "$src" --cross-file armhf.ini --prefix=/usr --libdir=lib \
     --buildtype=minsize --strip --wrap-mode=nofallback -Db_ndebug=true \
     -Dplatforms="$platform" -Degl-native-platform=surfaceless -Dglx=disabled -Dglvnd="$glvnd" \
-    -Degl=enabled -Dgbm=enabled -Dgles2=enabled -Dgles1=disabled \
+    -Degl=enabled -Dgbm=enabled -Dgles2=enabled -Dgles1="$gles1" \
     -Dgallium-drivers=nouveau,tegra -Dvulkan-drivers= -Dllvm=disabled \
     -Dgallium-va=disabled -Dlibunwind=disabled -Dlmsensors=disabled \
     -Dzstd=disabled -Dshared-glapi=enabled
