@@ -1,0 +1,25 @@
+Subject: [PATCH] nouveau: use coherent GART mappings for SoC command buffers
+
+A GTK sidebar scroll on Tegra K1 can submit thousands of short draws.
+On each validation Nouveau syncs the entire cached command BO for the
+device. Four rotating 512 KiB BOs accounted for 3401 of 3802 sync
+requests in a single gesture.
+
+Request a coherent CPU mapping at allocation time for command storage
+in system memory on SoCs. Mesa already requires DRM 1.3.1 here, which
+includes the coherent BO flag. Keep the push buffer's reference flags,
+submission order, reuse waits and fence handling intact.
+
+--- a/src/gallium/winsys/nouveau/drm/nouveau.c
++++ b/src/gallium/winsys/nouveau/drm/nouveau.c
+@@ -1595,6 +1595,10 @@ nouveau_pushbuf_new(struct nouveau_client *client, struct nouveau_object *chan, int nr,
+    if (fifo->pushbuf & NOUVEAU_GEM_DOMAIN_GART) {
+       push->flags |= NOUVEAU_BO_GART;
+       nvpb->type   = NOUVEAU_BO_GART;
++      /* Avoid syncing the entire command BO for each short submission on
++       * non-snooping SoCs. Keep allocation flags out of push->flags. */
++      if (client->device->info.type == NV_DEVICE_TYPE_SOC)
++         nvpb->type |= NOUVEAU_BO_COHERENT;
+    } else
+    if (fifo->pushbuf & NOUVEAU_GEM_DOMAIN_VRAM) {
+       push->flags |= NOUVEAU_BO_VRAM;
