@@ -2,3 +2,4 @@ patches/0001-tegra-unwrap-framebuffer-and-clear-surfaces.patch
 patches/0002-nouveau-coherent-soc-slabs.patch
 patches/0003-tegra-block-linear-aliases.patch
 patches/0004-tegra-forward-scissored-clears.patch
+patches/0005-nvc0-coherent-tiled-soc-images.patch

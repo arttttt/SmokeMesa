@@ -1,0 +1,30 @@
+Subject: [PATCH] nvc0: request coherent mappings for tiled SoC images in GART
+
+On non-snooping Tegra devices, validating a cached texture can clean all
+of its pages on each pushbuf submission, even when only the GPU uses it.
+Request the kernel's coherent mapping policy at allocation time, just
+as for the NVC0 fence buffer. Nouveau can then provide write-combined
+CPU mappings on hardware without cache snooping.
+
+Limit the change to native tiled images backed by system memory. Keep
+linear resources, imported storage and discrete GPU placement unchanged.
+Leave the submission and fence rules intact.
+
+--- a/src/gallium/drivers/nouveau/nvc0/nvc0_miptree.c
++++ b/src/gallium/drivers/nouveau/nvc0/nvc0_miptree.c
+@@ -533,7 +533,14 @@ nvc0_miptree_create(struct pipe_screen *pscreen,
+    else
+       mt->base.domain = NV_VRAM_DOMAIN(nouveau_screen(pscreen));
+ 
+-   bo_flags = mt->base.domain | NOUVEAU_BO_NOSNOOP;
++   /* Avoid cleaning an entire tiled image on every submit on SoCs
++    * where the GPU does not snoop CPU caches. */
++   bo_flags = mt->base.domain;
++   if (bo_config.nvc0.memtype && bo_flags == NOUVEAU_BO_GART &&
++       dev->info.type == NV_DEVICE_TYPE_SOC && drm->version >= 0x01000202)
++      bo_flags |= NOUVEAU_BO_COHERENT;
++   else
++      bo_flags |= NOUVEAU_BO_NOSNOOP;
+ 
+    if (mt->base.base.bind & (PIPE_BIND_CURSOR | PIPE_BIND_DISPLAY_TARGET))
+       bo_flags |= NOUVEAU_BO_CONTIG;
