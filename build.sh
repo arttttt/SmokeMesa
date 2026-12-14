@@ -73,7 +73,7 @@ mkdir "$tmp/src"
 git checkout-index --all --prefix="$tmp/src/"
 unset GIT_INDEX_FILE
 mkdir -p "$out/src"
-rsync -rc --delete "$tmp/src/" "$out/src/"
+rsync -rlpc --delete "$tmp/src/" "$out/src/"
 printf 'mesa %s %s\npatches %s\ntree %s\n' "$tag" "$base" "$revision" "$tree" > "$out/revision"
 echo "Source $out/src"
 [[ $action == --build ]] || exit 0
