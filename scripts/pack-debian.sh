@@ -7,11 +7,13 @@ cd "$(dirname "$0")/.."
 recipe=$(awk '$1 == "patches" { print $2 }' "$stage/revision")
 [[ $recipe =~ ^[0-9a-f]{40}$ ]]
 epoch=$(git show -s --format=%ct "$recipe")
+pack_epoch=$(git log -1 --format=%ct -- scripts/pack-debian.sh)
 maintainer=$(git show -s --format='%an <%ae>' "$recipe")
 out=$(mktemp -d "$stage/../packages.XXXXXXXX")
 out=$(realpath "$out")
 docker run --rm -i --network none --user "$(id -u):$(id -g)" \
-    -e SOURCE_DATE_EPOCH="$epoch" -e MAINTAINER="$maintainer" -v "$stage:/stage:ro" -v "$out:/out" \
+    -e SOURCE_DATE_EPOCH="$epoch" -e PACK_EPOCH="$pack_epoch" -e MAINTAINER="$maintainer" \
+    -v "$stage:/stage:ro" -v "$out:/out" \
     debian:bookworm-slim bash -seu <<'PACKAGE' >&2
 set -o pipefail
 umask 022
@@ -19,7 +21,7 @@ cd /stage
 read -r _ tag _ < revision
 version=${tag#mesa-}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-release="$version-0smoke$SOURCE_DATE_EPOCH"
+release="$version-0smoke$SOURCE_DATE_EPOCH.$PACK_EPOCH"
 lib=usr/lib/arm-linux-gnueabihf
 base='libc6 (>= 2.38), libgcc-s1, libdrm2 (>= 2.4.121), libexpat1'
 xcb='libxcb1, libxcb-dri3-0 (>= 1.17), libxcb-present0 (>= 1.17), libxcb-xfixes0'
@@ -34,9 +36,11 @@ package() {
     if [[ $pkg == libglx-mesa0 ]]; then
         ln -s libGLX_mesa.so.0 "$dir/$lib/libGLX_indirect.so.0"
     fi
-    cp license.rst "$dir/$doc/copyright"
-    cp -r licenses "$dir/$doc/"
-    cp revision "$dir/$doc/smokemesa-revision"
+    # Debian slim only keeps copyright files under /usr/share/doc.
+    cat license.rst licenses/[A-Z]* licenses/exceptions/* > "$dir/$doc/copyright"
+    if [[ $pkg == mesa-libgallium ]]; then
+        install -Dm644 revision "$dir/usr/share/smokemesa/revision"
+    fi
     cat > "$dir/DEBIAN/control" <<CONTROL
 Package: $pkg
 Source: smokemesa
@@ -46,6 +50,7 @@ Multi-Arch: same
 Maintainer: $MAINTAINER
 Section: libs
 Priority: optional
+Installed-Size: $(du -sk "$dir/usr" | cut -f1)
 Depends: $deps
 Homepage: https://github.com/arttttt/SmokeMesa
 Description: SmokeMesa Tegra graphics stack ($pkg)
