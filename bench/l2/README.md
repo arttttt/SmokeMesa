@@ -1,0 +1,50 @@
+# GK20A memory checks
+
+Run as a member of the render group on a Debian armhf Mi Pad with SmokeMesa
+and Python 3. Use a normal interpreter with assertions enabled. Keep the GPU
+on simple_ondemand with a 72 MHz floor and a 708 MHz ceiling for this run.
+The guard checks these settings and monitors voltage and temperature.
+It does not write any settings. Discard output if the guard exits nonzero.
+
+```sh
+cd bench/l2
+set -e
+for test in mesh updates prime export; do
+    python3 guard.py python3 -u check.py "$test"
+done
+```
+
+- `mesh` checks every pixel in four frames after repeated 6 MiB vertex uploads.
+- `updates` tests vertex and index buffers at and above the 2 MiB threshold,
+  including GPU copies, CPU mapping, partial flushes and orphaning.
+- `prime` alternates two contexts and compares six frames with the first CPU
+  reads from a linear Tegra dma-buf after fence completion. Compare the
+  printed hashes across builds.
+- `export` writes to an ordinary texture before exporting it via EGL. It
+  imports that dma-buf and verifies reads and writes in both directions.
+
+## Pressure and kernel counters
+
+Boot the temporary SmokeMainline image built with `--l2-stats`. Stop the
+desktop. With 4 KiB pages the following root shell temporarily lowers the
+system-wide TTM page limit to 128 MiB. The render user must have read
+access to these scripts. The workload keeps 192 MiB of unique colors live.
+
+```sh
+(
+    set -eu
+    test "$(getconf PAGESIZE)" = 4096
+    stats=/sys/module/nouveau/parameters/l2_stats
+    limit=/sys/module/ttm/parameters/pages_limit
+    old=$(cat "$limit")
+    cat "$stats"
+    trap 'echo "$old" >"$limit"' EXIT
+    echo 32768 >"$limit"
+    runuser -u smoke -- python3 guard.py python3 -u check.py pressure
+    cat "$stats"
+)
+```
+
+Require increases in both `moves` and `restores` during pressure with no
+handoffs. Check `reused_pages` across successive cases and `handoff`
+around late export. Passing a pixel check alone does not establish eviction.

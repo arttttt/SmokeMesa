@@ -1,0 +1,580 @@
+#!/usr/bin/env python3
+"""Exercise the GK20A memory paths via EGLDevice, GLES and PRIME on armhf."""
+
+import argparse
+import fcntl
+import hashlib
+import mmap
+import os
+import select
+import struct
+import time
+from ctypes import (
+    CDLL,
+    CFUNCTYPE,
+    byref,
+    c_char_p,
+    c_float,
+    c_int,
+    c_ubyte,
+    c_uint,
+    c_uint64,
+    c_void_p,
+    create_string_buffer,
+    memset,
+    sizeof,
+    string_at,
+)
+from pathlib import Path
+
+
+def node(driver):
+    for dev in Path("/sys/class/drm").glob("renderD*"):
+        if (dev / "device/driver").resolve().name == driver:
+            return "/dev/dri/" + dev.name
+    raise RuntimeError(f"No {driver} render node")
+
+
+if not __debug__ or sizeof(c_void_p) != 4 or os.geteuid() == 0:
+    raise SystemExit("Run with normal Python 3 as an unprivileged armhf render user")
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("case", choices=["mesh", "updates", "prime", "export", "pressure"])
+args = parser.parse_args()
+e = CDLL("libEGL.so.1")
+g = CDLL("libGLESv2.so.2")
+v = c_void_p
+i = c_int
+u = c_uint
+e.eglGetProcAddress.restype = v
+
+
+def ext(name, r, *args):
+    ptr = e.eglGetProcAddress(name.encode())
+    if not ptr:
+        raise RuntimeError(name)
+    return CFUNCTYPE(r, *args)(ptr)
+
+
+dev = (v * 16)()
+count = i()
+assert ext("eglQueryDevicesEXT", u, i, v, v)(16, dev, byref(count))
+query = ext("eglQueryDeviceStringEXT", c_char_p, v, i)
+d = next(d for d in dev[: count.value] if query(d, 0x3377) == node("nouveau").encode())
+d = v(ext("eglGetPlatformDisplayEXT", v, i, v, v)(0x313F, d, None))
+assert e.eglInitialize(d, None, None) and e.eglBindAPI(0x30A0)
+config = v()
+
+
+def attrib(*args):
+    return (i * (len(args) + 1))(*args, 0x3038)
+
+
+assert (
+    e.eglChooseConfig(
+        d,
+        attrib(0x3040, 4, 0x3033, 1, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8),
+        byref(config),
+        1,
+        byref(count),
+    )
+    and count.value == 1
+)
+e.eglCreateContext.restype = v
+e.eglCreatePbufferSurface.restype = v
+ctx = v(e.eglCreateContext(d, config, None, attrib(0x3098, 3)))
+surf = v(e.eglCreatePbufferSurface(d, config, attrib(0x3057, 16, 0x3056, 16)))
+assert ctx and surf and e.eglMakeCurrent(d, surf, surf, ctx)
+g.glGetString.restype = c_char_p
+assert g.glGetString(0x1F01) == b"NVEA"
+print(g.glGetString(0x1F01), g.glGetString(0x1F02))
+
+
+def pipeline(vs, fs):
+    prog = g.glCreateProgram()
+    for kind, src in [(0x8B31, vs), (0x8B30, fs)]:
+        sh = g.glCreateShader(kind)
+        g.glShaderSource(sh, 1, byref(c_char_p(src)), None)
+        g.glCompileShader(sh)
+        ok = i()
+        g.glGetShaderiv(sh, 0x8B81, byref(ok))
+        assert ok.value
+        g.glAttachShader(prog, sh)
+        g.glDeleteShader(sh)
+    g.glBindAttribLocation(prog, 0, b"p")
+    g.glLinkProgram(prog)
+    g.glGetProgramiv(prog, 0x8B82, byref(ok))
+    assert ok.value
+    g.glUseProgram(prog)
+    return prog
+
+
+w, h = 1536, 2048
+R = 0x1908
+B = 0x1401
+T = 0x0DE1
+F = 0x8D40
+quad = u()
+g.glGenBuffers(1, byref(quad))
+g.glBindBuffer(0x8892, quad)
+g.glBufferData(
+    0x8892, 48, struct.pack("12f", -1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1), 0x88E4
+)
+g.glVertexAttribPointer(0, 2, 0x1406, 0, 0, None)
+g.glEnableVertexAttribArray(0)
+
+
+def target(bits):
+    a = u()
+    b = u()
+    g.glGenTextures(1, byref(a))
+    g.glBindTexture(T, a)
+    fmt, ty = (R, B) if bits == 32 else (0x1907, 0x8363)
+    g.glTexImage2D(T, 0, fmt, w, h, 0, fmt, ty, None)
+    g.glGenFramebuffers(1, byref(b))
+    g.glBindFramebuffer(F, b)
+    g.glFramebufferTexture2D(F, 0x8CE0, T, a, 0)
+    assert g.glCheckFramebufferStatus(F) == 0x8CD5
+    g.glViewport(0, 0, w, h)
+    val = i()
+    g.glGetIntegerv(0xD52, byref(val))
+    assert val.value == (8 if bits == 32 else 5), val.value
+    g.glGetIntegerv(0xD55, byref(val))
+    assert val.value == (8 if bits == 32 else 0), val.value
+    g.glClearColor(*map(c_float, (0, 0, 0, 1)))
+    g.glClear(0x4000)
+    g.glDisable(0xBD0)
+    return a, b
+
+
+def delete(a, b):
+    g.glDeleteFramebuffers(1, byref(b))
+    g.glDeleteTextures(1, byref(a))
+
+
+eglimg = ext("eglCreateImageKHR", v, v, v, u, v, v)
+drop = ext("eglDestroyImageKHR", u, v, v)
+bind = ext("glEGLImageTargetTexture2DOES", None, u, v)
+
+
+def display_buffer():
+    # DRM_IOCTL_TEGRA_GEM_CREATE on the display GPU followed by PRIME_HANDLE_TO_FD.
+    with open(node("drm"), "r+b", buffering=0) as card:
+        raw = fcntl.ioctl(card, 0xC0106440, struct.pack("QII", w * h * 4, 0, 0))
+        handle = struct.unpack("QII", raw)[2]
+        return struct.unpack(
+            "IIi",
+            fcntl.ioctl(
+                card,
+                0xC00C642D,
+                struct.pack("IIi", handle, os.O_CLOEXEC | os.O_RDWR, -1),
+            ),
+        )[2]
+
+
+def bind_image(image):
+    t = u()
+    f = u()
+    g.glGenTextures(1, byref(t))
+    g.glBindTexture(T, t)
+    bind(T, image)
+    assert not g.glGetError()
+    g.glGenFramebuffers(1, byref(f))
+    g.glBindFramebuffer(F, f)
+    g.glFramebufferTexture2D(F, 0x8CE0, T, t, 0)
+    assert g.glCheckFramebufferStatus(F) == 0x8CD5
+    return t, f
+
+
+def verify(color, tag):
+    buf = create_string_buffer(w * h * 4)
+    g.glReadPixels(0, 0, w, h, R, B, buf)
+    assert not g.glGetError()
+    assert buf.raw == bytes(color) * (w * h), tag
+
+
+def fill(color):
+    g.glClearColor(*map(c_float, (x / 255 for x in color)))
+    g.glClear(0x4000)
+    g.glFinish()
+    assert not g.glGetError()
+
+
+def pressure():
+    # Sixteen live RGBA images occupy 192 MiB. The caller sets TTM's limit to 128 MiB.
+    images = []
+    for n in range(16):
+        a, b = target(32)
+        color = (n * 13 + 1, 255 - n * 9, 64 + n, 255)
+        fill(color)
+        images.append((a, b, color))
+    for a, b, color in images:
+        g.glBindFramebuffer(F, b)
+        verify(color, color)
+    for a, b, color in images:
+        delete(a, b)
+    print("pressure OK", len(images) * w * h, "pixels")
+
+
+def export():
+    # Export after the first GPU write. Reimport the exported storage, then check both directions.
+    a, b = target(32)
+    g.glTexParameteri(T, 0x2801, 0x2600)
+    first = (51, 102, 204, 255)
+    fill(first)
+    image = eglimg(d, ctx, 0x30B1, a.value, attrib(0x30D2, 1))
+    assert image, hex(e.eglGetError())
+    fourcc = i()
+    planes = i()
+    modifier = c_uint64()
+    query_image = ext("eglExportDMABUFImageQueryMESA", u, v, v, v, v, v)
+    export_image = ext("eglExportDMABUFImageMESA", u, v, v, v, v, v)
+    assert query_image(d, image, byref(fourcc), byref(planes), byref(modifier))
+    assert planes.value == 1, planes.value
+    fd = i(-1)
+    stride = i()
+    offset = i()
+    assert export_image(d, image, byref(fd), byref(stride), byref(offset)), hex(
+        e.eglGetError()
+    )
+    print("export", hex(fourcc.value), hex(modifier.value), stride.value)
+    attrs = [
+        0x3057,
+        w,
+        0x3056,
+        h,
+        0x3271,
+        fourcc.value,
+        0x3272,
+        fd.value,
+        0x3273,
+        offset.value,
+        0x3274,
+        stride.value,
+    ]
+    if modifier.value != 0x00FFFFFFFFFFFFFF:
+        attrs.extend(
+            (0x3443, modifier.value & 0xFFFFFFFF, 0x3444, modifier.value >> 32)
+        )
+    imported = eglimg(d, None, 0x3270, None, attrib(*attrs))
+    os.close(fd.value)
+    assert imported, hex(e.eglGetError())
+    t, f = bind_image(imported)
+    verify(first, "imported")
+    second = (204, 102, 51, 255)
+    fill(second)
+    g.glBindFramebuffer(F, b)
+    verify(second, "original")
+    delete(t, f)
+    delete(a, b)
+    assert drop(d, imported) and drop(d, image)
+    print("late PRIME export OK")
+
+
+def prime():
+    vs = b"#version 300 es\nlayout(location=0) in vec2 p;void main(){gl_Position=vec4(p,0.,1.);}"
+    src = pipeline(
+        vs,
+        b"""#version 300 es
+ precision highp float;
+ precision highp int;
+ uniform int phase;
+ out vec4 c;
+ const int rows[28]=int[28](15,16,16,14,1,1,30,17,27,21,21,17,17,17,14,17,17,17,17,17,14,30,17,17,30,20,18,17);
+ void main(){
+  ivec2 p=ivec2(gl_FragCoord.xy);
+  int x=p.x+phase*13;
+  int y=p.y+phase*9;
+  int t=(x/2)%24;
+  int row=6-((y/2)%48);
+  bool ink=false;
+  if(t%6<5 && row>=0 && row<7)
+   ink=((rows[t/6*7+row]>>(4-t%6)) & 1)==1;
+  vec3 bg=vec3(float(x)/1600.,float(y)/2100.,float((x^y)&255)/255.);
+  if((x%131)==0 || (y%97)==0) bg=vec3(1.,.04,.2);
+  if((y%96)<16)bg=vec3(float((x+y)&1));
+  c=vec4(ink?vec3(1.,.95,.36):bg,1.);
+ }""",
+    )
+    blend = pipeline(
+        vs,
+        b"""#version 300 es
+ precision highp float;
+ uniform float z;
+ out vec4 c;
+ void main(){
+  vec2 d=gl_FragCoord.xy-vec2(385.+z*190.,1024.);
+  if(dot(d,d)>165000.)discard;
+  c=vec4(.07,.88,.57,.17+z*.09);
+ }""",
+    )
+    copy = pipeline(
+        vs,
+        b"""#version 300 es
+ precision highp float;
+ uniform highp sampler2D s;
+ out vec4 c;
+ void main(){c=texelFetch(s,ivec2(gl_FragCoord.xy),0);}""",
+    )
+    a, b = target(32)
+    fd = display_buffer()
+    bufmap = mmap.mmap(fd, w * h * 4, flags=mmap.MAP_SHARED, prot=mmap.PROT_READ)
+    att = attrib(
+        0x3057,
+        w,
+        0x3056,
+        h,
+        0x3271,
+        0x34324241,
+        0x3272,
+        fd,
+        0x3273,
+        0,
+        0x3274,
+        w * 4,
+        0x3443,
+        0,
+        0x3444,
+        0,
+    )
+    im = eglimg(d, None, 0x3270, None, att)
+    assert im, hex(e.eglGetError())
+    t, f = bind_image(im)
+    buf = create_string_buffer(w * h * 4)
+    poll = select.poll()
+    poll.register(fd, select.POLLIN)
+    ctx2 = v(e.eglCreateContext(d, config, ctx, attrib(0x3098, 3)))
+    assert ctx2
+    last = None
+    seen = {}
+    for turn, phase in enumerate((0, 1, 2, 0, 2, 1)):
+        assert e.eglMakeCurrent(d, surf, surf, ctx2 if turn % 2 else ctx)
+        if turn:
+            a, b = target(32)
+            f = u()
+            g.glGenFramebuffers(1, byref(f))
+            g.glBindFramebuffer(F, f)
+            g.glFramebufferTexture2D(F, 0x8CE0, T, t, 0)
+            assert g.glCheckFramebufferStatus(F) == 0x8CD5
+        g.glBindBuffer(0x8892, quad)
+        g.glVertexAttribPointer(0, 2, 0x1406, 0, 0, None)
+        g.glEnableVertexAttribArray(0)
+        g.glBindTexture(T, 0)
+        g.glBindFramebuffer(F, b)
+        g.glDisable(0xBE2)
+        g.glUseProgram(src)
+        g.glUniform1i(g.glGetUniformLocation(src, b"phase"), phase)
+        g.glDrawArrays(4, 0, 6)
+        g.glUseProgram(blend)
+        g.glEnable(0xBE2)
+        g.glBlendFunc(0x0302, 0x0303)
+        for q in range(4):
+            g.glUniform1f(g.glGetUniformLocation(blend, b"z"), c_float(q + phase * 0.5))
+            g.glDrawArrays(4, 0, 6)
+        g.glDisable(0xBE2)
+        g.glBindFramebuffer(F, f)
+        g.glBindTexture(T, a)
+        g.glTexParameteri(T, 0x2801, 0x2600)
+        g.glTexParameteri(T, 0x2800, 0x2600)
+        g.glUseProgram(copy)
+        g.glUniform1i(g.glGetUniformLocation(copy, b"s"), 0)
+        g.glDrawArrays(4, 0, 6)
+        assert not g.glGetError()
+        start = time.monotonic()
+        g.glFlush()
+        events = poll.poll(1800)
+        assert events and (events[0][1] & select.POLLIN), events
+        fence = time.monotonic()
+        fcntl.ioctl(fd, 0x40086200, struct.pack("Q", 1))
+        try:
+            cp = bufmap[:]
+        finally:
+            fcntl.ioctl(fd, 0x40086200, struct.pack("Q", 5))
+        end = time.monotonic()
+        print(
+            "timing-ms",
+            round((fence - start) * 1000, 3),
+            round((end - fence) * 1000, 3),
+        )
+        g.glBindFramebuffer(F, b)
+        g.glReadPixels(0, 0, w, h, R, B, buf)
+        assert not g.glGetError()
+        out = buf.raw
+        digest = hashlib.sha256(out).hexdigest()
+        print("scene", phase, digest, cp == out)
+        print("prime-hash", hashlib.sha256(cp).hexdigest())
+        assert out == cp and digest != last
+
+        assert seen.setdefault(phase, digest) == digest
+        last = digest
+        g.glBindFramebuffer(F, 0)
+        g.glBindTexture(T, 0)
+        delete(a, b)
+        g.glDeleteFramebuffers(1, byref(f))
+        g.glFlush()
+        time.sleep(0.16)
+    assert e.eglMakeCurrent(d, surf, surf, ctx)
+    assert e.eglDestroyContext(d, ctx2)
+    g.glDeleteTextures(1, byref(t))
+    assert drop(d, im)
+    bufmap.close()
+    os.close(fd)
+    for prog in [src, blend, copy]:
+        g.glDeleteProgram(prog)
+
+
+def mesh():
+    prog = pipeline(
+        b"attribute vec2 p; void main(){gl_Position=vec4(p,0.,1.);}",
+        b"precision mediump float;uniform vec4 c;void main(){gl_FragColor=c;}",
+    )
+    loc = g.glGetUniformLocation(prog, b"c")
+    assert loc >= 0
+    buf = create_string_buffer(w * h * 4)
+    tex, fb = target(32)
+    data = bytearray(6 << 20)
+    vbo = u()
+    for y in range(512):
+        b = y / 256 - 1
+        t = b + 1 / 256
+        for x in range(256):
+            left = x / 128 - 1
+            right = left + 1 / 128
+            struct.pack_into(
+                "12f",
+                data,
+                (256 * y + x) * 48,
+                left,
+                b,
+                right,
+                b,
+                left,
+                t,
+                left,
+                t,
+                right,
+                b,
+                right,
+                t,
+            )
+    data = bytes(data)
+    for j in range(4):
+        g.glGenBuffers(1, byref(vbo))
+        g.glBindBuffer(0x8892, vbo)
+        g.glBufferData(0x8892, len(data), data, 0x88E4)
+        g.glVertexAttribPointer(0, 2, 0x1406, 0, 0, None)
+        g.glEnableVertexAttribArray(0)
+        g.glClearColor(*map(c_float, (0, 0, 0, 1)))
+        g.glClear(0x4000)
+        color = (1, j & 1, (j >> 1) & 1, 1)
+        g.glUniform4f(loc, *map(c_float, color))
+        g.glDrawArrays(4, 0, 786432)
+        g.glReadPixels(0, 0, w, h, R, B, buf)
+        assert not g.glGetError()
+        ref = bytes(v * 255 for v in color) * (w * h)
+        if buf.raw != ref:
+            raise RuntimeError(
+                (
+                    "geometry mismatch",
+                    j,
+                    next(idx for idx, (a, b) in enumerate(zip(buf.raw, ref)) if a != b),
+                )
+            )
+        g.glDeleteBuffers(1, byref(vbo))
+    delete(tex, fb)
+    print("mesh OK", 4 * w * h, "pixels")
+
+
+def check_buffer(target, dest, src, tag):
+    n = len(src)
+    ptr = g.glMapBufferRange(target, 0, n, 1)
+    assert ptr and not g.glGetError()
+    assert string_at(ptr, n) == src, (hex(target), n, tag)
+    assert g.glUnmapBuffer(target)
+    off = n // 2 - 53
+    p = g.glMapBufferRange(target, off, 400, 1)
+    assert p and string_at(p, 400) == src[off : off + 400]
+    assert g.glUnmapBuffer(target)
+    g.glCopyBufferSubData(target, dest, 0, 0, n)
+    dmap = g.glMapBufferRange(dest, 0, n, 1)
+    assert dmap and string_at(dmap, n) == src, (
+        hex(target),
+        n,
+        tag,
+        "gpu observed",
+    )
+    assert g.glUnmapBuffer(dest)
+
+
+def updates():
+    g.glMapBufferRange.restype = v
+    g.glUnmapBuffer.restype = c_ubyte
+    dest = 0x8F37
+    arr = (u * 2)()
+    g.glGenBuffers(2, arr)
+    for target in [0x8892, 0x8893]:
+        for n in [2097152, 2097408, 6291456]:
+            src = bytes(range(256)) * (n // 256)
+            g.glBindBuffer(target, arr[0])
+            g.glBufferData(target, n, src, 0x88E4)
+            g.glBindBuffer(dest, arr[1])
+            g.glBufferData(dest, n, None, 0x88E8)
+
+            check_buffer(target, dest, src, "initial")
+            for j in [0, 1, 2]:
+                if j:
+                    patch = bytes([0x38 + j]) * 16411
+                    off = n - 16411 if j == 2 else n // 2 - 53
+                    src = src[:off] + patch + src[off + len(patch) :]
+                    g.glBufferSubData(target, off, len(patch), patch)
+                check_buffer(target, dest, src, "cpu-update")
+                g.glCopyBufferSubData(target, dest, 0, 0, n)
+                read = g.glMapBufferRange(dest, 0, n, 1)
+                assert read and not g.glGetError()
+                assert string_at(read, n) == src, (hex(target), n, j)
+                assert g.glUnmapBuffer(dest)
+            t = n // 2
+            g.glCopyBufferSubData(dest, target, 0, t, 259)
+            src = src[:t] + src[:259] + src[t + 259 :]
+            check_buffer(target, dest, src, "gpu-write")
+            p = g.glMapBufferRange(target, t + 203, 430, 2 | 4)
+            assert p
+            memset(p, 201, 430)
+            assert g.glUnmapBuffer(target)
+            src = src[: t + 203] + bytes([201]) * 430 + src[t + 633 :]
+            check_buffer(target, dest, src, "discard range")
+            ptr = g.glMapBufferRange(target, 101, 17, 1 | 2)
+            assert ptr and string_at(ptr, 17) == src[101:118]
+            memset(ptr, 77, 17)
+            assert g.glUnmapBuffer(target)
+            src = src[:101] + bytes([77]) * 17 + src[118:]
+            check_buffer(target, dest, src, "map rw")
+            ptr = g.glMapBufferRange(target, 101, 711, 2 | 16)
+            assert ptr
+            memset(ptr, 171, 711)
+            g.glFlushMappedBufferRange(target, 0, 711)
+            assert not g.glGetError() and g.glUnmapBuffer(target)
+            src = src[:101] + bytes([171]) * 711 + src[812:]
+            check_buffer(target, dest, src, "explicit flush")
+            src = src[::-1]
+            g.glBufferData(target, n, src, 0x88E4)
+            check_buffer(target, dest, src, "orphan")
+            print("updates OK", hex(target), n)
+        g.glBindBuffer(target, 0)
+        g.glBindBuffer(dest, 0)
+        g.glDeleteBuffers(2, arr)
+        g.glGenBuffers(2, arr)
+
+
+{
+    "mesh": mesh,
+    "updates": updates,
+    "prime": prime,
+    "pressure": pressure,
+    "export": export,
+}[args.case]()
+assert not g.glGetError()
+g.glDeleteBuffers(1, byref(quad))
+assert e.eglMakeCurrent(d, None, None, None)
+assert (
+    e.eglDestroyContext(d, ctx) and e.eglDestroySurface(d, surf) and e.eglTerminate(d)
+)
