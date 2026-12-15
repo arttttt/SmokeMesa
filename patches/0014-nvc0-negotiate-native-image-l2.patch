@@ -1,0 +1,133 @@
+Subject: [PATCH] nvc0: request L2 for native tiled SoC rendering resources
+
+Use the downstream GETPARAM contract. Never assume that GEM_NEW
+success implies support. Leave explicit modifier, shared, imported, video,
+linear and scanout paths alone. The hint affects allocation only.
+
+Requires SmokeMainline 0024 for caching. Ordinary GART works unchanged
+when the feature query or an individual hint is declined.
+
+--- a/include/drm-uapi/nouveau_drm.h
++++ b/include/drm-uapi/nouveau_drm.h
+@@ -75,6 +75,11 @@
+  */
+ #define NOUVEAU_GETPARAM_HAS_VMA_TILEMODE 20
+ 
++/* Downstream GETPARAM "SML2". Returns the supported GEM_NEW hint bit
++ * or zero. Query before use, as old drivers may ignore domain bits.
++ */
++#define NOUVEAU_GETPARAM_GART_L2 0x534d4c32
++
+ struct drm_nouveau_getparam {
+ 	__u64 param;
+ 	__u64 value;
+@@ -132,6 +137,10 @@
+ #define NOUVEAU_GEM_DOMAIN_COHERENT  (1 << 4)
+ /* The BO will never be shared via import or export. */
+ #define NOUVEAU_GEM_DOMAIN_NO_SHARE  (1 << 5)
++/* Native legacy GART | COHERENT only. Prefer GPU cache until an actual
++ * CPU mapping or PRIME export. No new placement or submission domain.
++ */
++#define NOUVEAU_GEM_DOMAIN_GART_L2   (1 << 29)
+ 
+ #define NOUVEAU_GEM_TILE_COMP        0x00030000 /* nv50-only */
+ #define NOUVEAU_GEM_TILE_LAYOUT_MASK 0x0000ff00
+--- a/src/gallium/winsys/nouveau/drm/nouveau.h
++++ b/src/gallium/winsys/nouveau/drm/nouveau.h
+@@ -21,6 +21,7 @@
+ #define NOUVEAU_BO_NOBLOCK  0x00000400
+ #define NOUVEAU_BO_LOW      0x00001000
+ #define NOUVEAU_BO_OR       0x00004000
++#define NOUVEAU_BO_GART_L2  0x08000000
+ #define NOUVEAU_BO_COHERENT 0x10000000
+ #define NOUVEAU_BO_NOSNOOP  0x20000000
+ #define NOUVEAU_BO_CONTIG   0x40000000
+@@ -49,6 +50,7 @@
+    uint32_t chipset;
+    uint64_t vram_size;
+    uint64_t gart_size;
++   bool has_gart_l2;
+    uint64_t vram_limit;
+    uint64_t gart_limit;
+ 
+--- a/src/gallium/winsys/nouveau/drm/nouveau.c
++++ b/src/gallium/winsys/nouveau/drm/nouveau.c
+@@ -458,6 +458,13 @@
+       goto done;
+    nvdev->base.gart_size = v;
+ 
++   /* A plain successful GEM_NEW is insufficient. Drivers may silently
++    * ignore unknown domain bits. Probe exactly once per device.
++    */
++   dev->has_gart_l2 = dev->info.type == NV_DEVICE_TYPE_SOC &&
++      !nouveau_getparam(dev, NOUVEAU_GETPARAM_GART_L2, &v) &&
++      v == NOUVEAU_GEM_DOMAIN_GART_L2;
++
+    tmp = os_get_option("NOUVEAU_LIBDRM_VRAM_LIMIT_PERCENT");
+    if (tmp)
+       nvdev->vram_limit_percent = atoi(tmp);
+@@ -694,7 +701,12 @@
+    if (!info->domain)
+       info->domain |= NOUVEAU_GEM_DOMAIN_VRAM | NOUVEAU_GEM_DOMAIN_GART;
+ 
+-   if (bo->flags & NOUVEAU_BO_MAP)
++   const bool l2 = dev->has_gart_l2 && (flags & NOUVEAU_BO_GART_L2) &&
++                   (flags & NOUVEAU_BO_COHERENT) &&
++                   info->domain == NOUVEAU_GEM_DOMAIN_GART;
++   if (l2)
++      info->domain |= NOUVEAU_GEM_DOMAIN_GART_L2;
++   else if (bo->flags & NOUVEAU_BO_MAP)
+       info->domain |= NOUVEAU_GEM_DOMAIN_MAPPABLE;
+ 
+    if (bo->flags & NOUVEAU_BO_COHERENT)
+@@ -716,6 +728,26 @@
+                             (config->nv50.memtype & 0x180) << 9;
+          info->tile_mode  = config->nv50.tile_mode >> 4;
+       }
++   }
++
++   /* The kernel can stop accepting hints after a cache fault. */
++   if (l2) {
++      struct drm_nouveau_gem_new hinted = req;
++      ret = drmCommandWriteRead(drm->fd, DRM_NOUVEAU_GEM_NEW,
++                                &hinted, sizeof(hinted));
++      if (!ret) {
++         bo_info(bo, &hinted.info);
++         bo->flags |= NOUVEAU_BO_GART_L2;
++         *pbo = bo;
++         return 0;
++      }
++      if (ret != -EINVAL && ret != -EOPNOTSUPP) {
++         free(nvbo);
++         return ret;
++      }
++      info->domain &= ~NOUVEAU_GEM_DOMAIN_GART_L2;
++      if (flags & NOUVEAU_BO_MAP)
++         info->domain |= NOUVEAU_GEM_DOMAIN_MAPPABLE;
+    }
+ 
+    ret = drmCommandWriteRead(drm->fd, DRM_NOUVEAU_GEM_NEW, &req, sizeof(req));
+--- a/src/gallium/drivers/nouveau/nvc0/nvc0_miptree.c
++++ b/src/gallium/drivers/nouveau/nvc0/nvc0_miptree.c
+@@ -542,6 +542,21 @@
+    else
+       bo_flags |= NOUVEAU_BO_NOSNOOP;
+ 
++   /* Use only native, tiled rendering resources with known private binds.
++    * Late export is legal. The kernel retires L2 before sharing the BO.
++    */
++   const unsigned private_binds = PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW |
++                                  PIPE_BIND_DEPTH_STENCIL | PIPE_BIND_SHADER_IMAGE |
++                                  PIPE_BIND_BLENDABLE;
++   /* The Tegra wrapper passes one INVALID token for implicit layouts. */
++   const bool implicit = !count || (count == 1 && modifiers[0] == DRM_FORMAT_MOD_INVALID);
++   if (dev->has_gart_l2 && (bo_flags & NOUVEAU_BO_COHERENT) && implicit &&
++       pt->bind && !(pt->bind & ~private_binds) &&
++       (pt->usage == PIPE_USAGE_DEFAULT || pt->usage == PIPE_USAGE_IMMUTABLE) &&
++       !(pt->flags & (NVC0_RESOURCE_FLAG_VIDEO | PIPE_RESOURCE_FLAG_MAP_PERSISTENT |
++                      PIPE_RESOURCE_FLAG_MAP_COHERENT)))
++      bo_flags |= NOUVEAU_BO_GART_L2;
++
+    if (mt->base.base.bind & (PIPE_BIND_CURSOR | PIPE_BIND_DISPLAY_TARGET))
+       bo_flags |= NOUVEAU_BO_CONTIG;
+ 

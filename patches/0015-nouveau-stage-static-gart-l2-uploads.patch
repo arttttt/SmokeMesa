@@ -1,0 +1,50 @@
+Subject: [PATCH] nouveau: stage discard uploads to dedicated L2 geometry buffers
+
+Reuse the existing transfer copy for new vertex and index data. Keep
+the GART domain, range tracking and kernel fences. Preserve the CPU
+shadow for synchronized readback and edits. Direct access still uses
+the existing map, with a one-way kernel transition to volatile PTEs.
+
+The slab allocator ignores dedicated hints. No cache policy is changed
+on a slab shared by unrelated resources.
+
+--- a/src/gallium/drivers/nouveau/nouveau_buffer.c
++++ b/src/gallium/drivers/nouveau/nouveau_buffer.c
+@@ -72,6 +72,8 @@
+           screen->drm->version >= 0x01000202)
+          flags = NOUVEAU_BO_COHERENT;
+ 
++      if (flags && screen->device->has_gart_l2)
++         flags |= NOUVEAU_BO_GART_L2;
+       buf->mm = nouveau_mm_allocate_flags(screen->mm_GART, size,
+                                           &buf->bo, &buf->offset, flags);
+       if (!buf->bo)
+@@ -497,6 +499,28 @@
+          nv->invalidate_resource_storage(nv, &buf->base, ref);
+    }
+ 
++   /* Upload untouched static geometry without creating a CPU mapping of
++    * its storage. Restrict staging to write-only discard transfers with
++    * no shadow. All other paths retain their existing synchronization
++    * and can ask the kernel for an ordinary mapping at any time.
++    */
++   if (buf->bo && (buf->bo->flags & NOUVEAU_BO_GART_L2) &&
++       !buf->bo->map && !buf->data && (usage & NOUVEAU_TRANSFER_DISCARD) &&
++       (usage & PIPE_MAP_READ_WRITE) == PIPE_MAP_WRITE &&
++       !(usage & (PIPE_MAP_DIRECTLY | PIPE_MAP_PERSISTENT | PIPE_MAP_COHERENT |
++                  PIPE_MAP_THREAD_SAFE | PIPE_MAP_FLUSH_EXPLICIT | PIPE_MAP_DONTBLOCK))) {
++      if (nouveau_transfer_staging(nv, tx, false))
++         return tx->map;
++
++      /* A failed staging map has not submitted any GPU work. */
++      if (tx->bo) {
++         if (tx->mm)
++            nouveau_mm_free(tx->mm);
++         nouveau_bo_ref(NULL, &tx->bo);
++         tx->mm = NULL;
++      }
++   }
++
+    /* Note that nouveau_bo_map ends up doing a nouveau_bo_wait with the
+     * relevant flags. If buf->mm is set, that means this resource is part of a
+     * larger slab bo that holds multiple resources. So in that case, don't
