@@ -1,0 +1,27 @@
+Subject: [PATCH] nir: Size private function clone maps from the SSA count
+
+When cloning a function, the remap table grows repeatedly as we copy
+SSA definitions. Use the next SSA index as an initial estimate on a
+fresh table. Caller-owned maps, including global remaps, are unchanged.
+If the reservation fails, normal insertion can still grow the table.
+
+On three captured GSK programs, the number of hash table rehash calls
+across the compiler falls from 1026 to 729. Median cold compile and
+link time on Tegra K1 falls from 324.29 ms to 319.54 ms in 12 pairs.
+
+--- a/src/compiler/nir/nir_clone.c
++++ b/src/compiler/nir/nir_clone.c
+@@ -738,6 +738,13 @@
+    clone_state state;
+    init_clone_state(&state, remap_table, !!remap_table, false);
+ 
++   /* Use the next SSA index as an estimate for a fresh remap table.
++    * It may include holes. Caller-owned maps also contain other entries.
++    */
++   if (!remap_table && state.remap_table &&
++       fi->ssa_alloc > state.remap_table->max_entries)
++      _mesa_hash_table_reserve(state.remap_table, fi->ssa_alloc);
++
+    state.ns = shader;
+ 
+    nir_function_impl *nfi = clone_function_impl(&state, fi);
