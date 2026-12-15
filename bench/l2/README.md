@@ -48,3 +48,12 @@ access to these scripts. The workload keeps 192 MiB of unique colors live.
 Require increases in both `moves` and `restores` during pressure with no
 handoffs. Check `reused_pages` across successive cases and `handoff`
 around late export. Passing a pixel check alone does not establish eviction.
+
+## Adjacent CPU suballocations
+
+Run `python3 guard.py python3 -u cpu_prep.py` on the same render node.
+The paired case finishes the write before reading. The pending case
+models two consecutive CPU accesses without an intervening submission or
+CPU_FINI. The kernel sees a whole-object CPU_PREP for the second access.
+No GPU writes are submitted. Both suballocations must keep their contents.
+The printed times include Python ioctl overhead.
