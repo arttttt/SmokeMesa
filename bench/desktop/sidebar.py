@@ -202,7 +202,14 @@ def sample(count):
             if int(values["ret"]):
                 raise RuntimeError("L2 drain failed")
             end = float(t)
-            drains.append((end - int(values["ns"]) * 1e-9, end, int(values["move"])))
+            drains.append(
+                (
+                    end - int(values["ns"]) * 1e-9,
+                    end,
+                    int(values["move"]),
+                    int(values["policy"]),
+                )
+            )
         elif event == "cpu_frequency" and "cpu_id=0" in data:
             freqs.append((float(t), int(re.search(r"state=(\d+)", data)[1])))
         elif event == "devfreq_frequency" and "57000000.gpu" in data:
@@ -234,6 +241,7 @@ def sample(count):
     all_gaps = []
     bins = {False: [], True: []}
     by_path = [0, 0]
+    policies = [0, 0, 0]
     for row in result.stdout.splitlines():
         item = json.loads(row)
         start = item.pop("t")
@@ -248,12 +256,21 @@ def sample(count):
         if tracing_l2:
             # Attribute only time inside consecutive flip intervals.
             # Sum per-call overlap; overlapping CPUs may contribute twice.
+            item["first_l2_us"] = round(
+                sum(
+                    max(0, min(start + events[0] / 1000, end) - max(start, begin))
+                    for begin, end, _, _ in drains
+                )
+                * 1e6,
+                1,
+            )
             for a, b in gaps:
                 lo, hi = start + a / 1000, start + (a + b) / 1000
                 total = 0.0
-                for begin, end, move in drains:
+                for begin, end, move, kind in drains:
                     if lo <= end < hi:
                         by_path[move] += 1
+                        policies[kind] += 1
                     total += max(0, min(hi, end) - max(lo, begin))
                 bins[b > 25].append(total * 1e6)
         item.update(
@@ -268,6 +285,7 @@ def sample(count):
         print(json.dumps(item))
     if tracing_l2:
         print("L2 all/window_free/window_move", len(drains), *by_path)
+        print("L2 ordinary/image/static", *policies)
         for slow, times in bins.items():
             if times:
                 print(
