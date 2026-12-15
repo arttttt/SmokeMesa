@@ -48,6 +48,7 @@ parser.add_argument(
         "updates",
         "prime",
         "prime-reclaim",
+        "prime-resume",
         "export",
         "busy-export",
         "pressure",
@@ -610,7 +611,25 @@ def export(busy=False):
     print("late PRIME export OK")
 
 
-def prime(reclaim=False):
+def wait_for_resume():
+    # Keep the unprivileged client and its buffers alive. Only the operator
+    # controls system sleep, wakeup source and timeout.
+    def suspend_time():
+        return time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
+
+    initial = suspend_time()
+    start = time.monotonic()
+    print("ready-for-suspend", flush=True)
+    while time.monotonic() - start < 25:
+        time.sleep(0.1)
+        slept = suspend_time() - initial
+        if slept > 1:
+            print("suspended-seconds", round(slept, 3), flush=True)
+            return
+    raise RuntimeError("No suspend longer than one second observed")
+
+
+def prime(reclaim=False, resume=False):
     vs = b"#version 300 es\nlayout(location=0) in vec2 p;void main(){gl_Position=vec4(p,0.,1.);}"
     src = pipeline(
         vs,
@@ -732,6 +751,12 @@ def prime(reclaim=False):
         events = poll.poll(1800)
         assert events and (events[0][1] & select.POLLIN), events
         fence = time.monotonic()
+        if resume and turn == 3:
+            # Frame zero was verified before suspend. Hold its next render
+            # and the PRIME copy across suspend before either CPU read.
+            wait_for_resume()
+            start += time.monotonic() - fence
+            fence = time.monotonic()
         fcntl.ioctl(fd, 0x40086200, struct.pack("Q", 1))
         try:
             cp = bufmap[:]
@@ -918,6 +943,7 @@ def updates():
     "updates": updates,
     "prime": prime,
     "prime-reclaim": lambda: prime(True),
+    "prime-resume": lambda: prime(resume=True),
     "pressure": pressure,
     "attachments": attachments,
     "concurrent": concurrent,

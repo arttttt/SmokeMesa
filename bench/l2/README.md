@@ -96,3 +96,13 @@ Run once with the normal limit first to isolate rendering errors. The
 printed kind pairs are separate GEM_NEW probes of the kernel's layout
 selection. They do not sample the private GL handles. Minor faults indicate
 mapping activity, not the exact number of GPU pages evicted.
+
+### PRIME across suspend
+
+Run `python3 guard.py python3 -u check.py prime-resume` as the render user.
+Once `ready-for-suspend` appears, trigger a short scheduled sleep from a
+separate privileged session with a verified wake source. The client never
+requests sleep. The second render of scene 0 stays resident with its PRIME
+copy until the boottime and monotonic clocks diverge by over one second.
+Compare the CPU mapping and GL readback against the pre-sleep hash, then
+render two more frames. Time spent waiting for suspend is excluded.
