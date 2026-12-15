@@ -45,6 +45,7 @@ parser.add_argument(
     "case",
     choices=[
         "mesh",
+        "compose",
         "updates",
         "prime",
         "prime-reclaim",
@@ -792,6 +793,82 @@ def prime(reclaim=False, resume=False):
         g.glDeleteProgram(prog)
 
 
+def compose():
+    """Compare replacement and premultiplied alpha on the same RGBA8 FBO."""
+    vs = b"""#version 300 es
+    layout(location=0) in vec2 p;
+    void main() { gl_Position=vec4(p,0.,1.); }"""
+    color = pipeline(vs, b"""#version 300 es
+    precision highp float;
+    uniform float alpha;
+    out vec4 c;
+    void main() { c=vec4(alpha,0.,0.,alpha); }""")
+    texture = pipeline(vs, b"""#version 300 es
+    precision highp float;
+    uniform highp sampler2D s;
+    uniform float alpha;
+    out vec4 c;
+    void main() { c=texelFetch(s,ivec2(gl_FragCoord.xy),0)*alpha; }""")
+    source, src = target(32)
+    g.glClearColor(*map(c_float, (1, 0, 0, 1)))
+    g.glClear(0x4000)
+    dest, dst = target(32)
+    g.glBindTexture(T, source)
+    g.glTexParameteri(T, 0x2801, 0x2600)
+    g.glTexParameteri(T, 0x2800, 0x2600)
+    g.glBlendFunc(1, 0x303)  # ONE, ONE_MINUS_SRC_ALPHA
+    g.glClearColor(*map(c_float, (0, 0, 1, 1)))
+    pixel = create_string_buffer(4)
+    freq = Path("/sys/class/devfreq/57000000.gpu/cur_freq")
+
+    def read_pixel(x, y):
+        g.glReadPixels(x, y, 1, 1, R, B, pixel)
+        return tuple(pixel.raw)
+
+    cases = [("replace", False, 1), ("opaque", True, 1), ("alpha", True, 0.5)]
+    for pass_id in range(3):
+        for name, prog in (("solid", color), ("texture", texture)):
+            g.glUseProgram(prog)
+            location = g.glGetUniformLocation(prog, b"alpha")
+            assert location >= 0
+            for scale in (1, 2):
+                count = 192 * scale * scale
+                for mode, blend, alpha in cases[pass_id:] + cases[:pass_id]:
+                    g.glDisable(0xC11)
+                    g.glClear(0x4000)
+                    g.glEnable(0xC11)
+                    g.glScissor(0, 0, w // scale, h // scale)
+                    (g.glEnable if blend else g.glDisable)(0xBE2)
+                    g.glUniform1f(location, c_float(alpha))
+                    g.glDrawArrays(4, 0, 6)
+                    r, green, blue, a = read_pixel(7, 7)
+                    assert green == 0 and a == 255 and abs(r - 255*alpha) <= 1
+                    assert abs(blue - 255*(1-alpha)) <= 1
+                    for _ in range(count // 4):
+                        g.glDrawArrays(4, 0, 6)
+                    g.glFinish()
+                    start = time.monotonic_ns()
+                    for _ in range(count):
+                        g.glDrawArrays(4, 0, 6)
+                    g.glFinish()
+                    end = time.monotonic_ns()
+                    mhz = int(freq.read_text()) // 1000000
+                    assert not g.glGetError()
+                    if scale == 2:
+                        assert read_pixel(w-1, h-1) == (0, 0, 255, 255)
+                    rate = (w // scale) * (h // scale) * count * 1000 / (end - start)
+                    print("compose", pass_id, name, scale, mode, round(rate, 2),
+                          mhz, start, end, flush=True)
+    g.glDisable(0xC11)
+    g.glDisable(0xBE2)
+    g.glBindTexture(T, 0)
+    g.glBindFramebuffer(F, 0)
+    delete(dest, dst)
+    delete(source, src)
+    g.glDeleteProgram(color)
+    g.glDeleteProgram(texture)
+
+
 def mesh():
     prog = pipeline(
         b"attribute vec2 p; void main(){gl_Position=vec4(p,0.,1.);}",
@@ -937,6 +1014,7 @@ def updates():
 
 {
     "mesh": mesh,
+    "compose": compose,
     "updates": updates,
     "prime": prime,
     "prime-reclaim": lambda: prime(True),

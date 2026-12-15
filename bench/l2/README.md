@@ -106,3 +106,13 @@ requests sleep. The second render of scene 0 stays resident with its PRIME
 copy until the kernel's successful suspend count increases.
 Compare the CPU mapping and GL readback against the pre-sleep hash, then
 render two more frames. Time spent waiting for suspend is excluded.
+
+### Composition
+
+Run `python3 guard.py python3 -u check.py compose` without a compositor.
+Each row reports pass, source, scissor divisor on both axes, mode,
+Mpixel/s, final GPU MHz and monotonic start/end in ns. Replacement and
+opaque use the same shader and alpha 1. Only GL_BLEND differs. Alpha 0.5
+checks a destination-dependent case. The first draw and the untouched
+corner are checked outside timing. Work per sample is constant in pixels.
+This measures GLES drawing and synchronization, not desktop frame rate.
