@@ -1,0 +1,94 @@
+Subject: [PATCH] tegra: Drop stale sampler view reference bias
+
+Gallium stopped transferring sampler view ownership on bind. Both
+NV50 and NVC0 take their own references when changing slots. Tegra
+still decrements its private bias on every bind, including redundant
+binds. At destruction it subtracts too little, leaving the view and
+the imported texture alive for the lifetime of the compositor.
+
+Keep one reference for the view returned by the GPU driver and release
+it with the wrapper. Pass borrowed views through on bind. Propagate a
+failed GPU view creation without taking a texture reference.
+
+Fixes: 73da0dcddcb3 ("gallium: eliminate frontend refcounting from samplerviews")
+Link: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/33813
+Link: https://gitlab.freedesktop.org/mesa/mesa/-/commit/e8ce0a335704af54b8269d6e862835703700392b
+
+--- a/src/gallium/drivers/tegra/tegra_context.c
++++ b/src/gallium/drivers/tegra/tegra_context.c
+@@ -550,22 +550,9 @@
+ {
+    struct pipe_sampler_view *views[PIPE_MAX_SHADER_SAMPLER_VIEWS];
+    struct tegra_context *context = to_tegra_context(pcontext);
+-   struct tegra_sampler_view *view;
+-   unsigned i;
+-
+-   for (i = 0; i < num_views; i++) {
+-      /* adjust private reference count */
+-      view = to_tegra_sampler_view(pviews[i]);
+-      if (view) {
+-         view->refcount--;
+-         if (!view->refcount) {
+-            view->refcount = 100000000;
+-            p_atomic_add(&view->gpu->reference.count, view->refcount);
+-         }
+-      }
+-
+-      views[i] = tegra_sampler_view_unwrap(pviews[i]);
+-   }
++   /* The GPU driver takes its own reference when a binding changes. */
++   for (unsigned i = 0; i < num_views; i++)
++      views[i] = pviews ? tegra_sampler_view_unwrap(pviews[i]) : NULL;
+ 
+    context->gpu->set_sampler_views(context->gpu, shader, start_slot,
+                                    num_views, unbind_num_trailing_slots,
+@@ -833,20 +820,19 @@
+    if (!view)
+       return NULL;
+ 
++   view->gpu = context->gpu->create_sampler_view(context->gpu, resource->gpu,
++                                                 template);
++   if (!view->gpu) {
++      free(view);
++      return NULL;
++   }
++
+    view->base = *template;
+    view->base.context = pcontext;
+-   /* overwrite to prevent reference from being released */
+    view->base.texture = NULL;
+    pipe_reference_init(&view->base.reference, 1);
+    pipe_resource_reference(&view->base.texture, presource);
+ 
+-   view->gpu = context->gpu->create_sampler_view(context->gpu, resource->gpu,
+-                                                 template);
+-
+-   /* use private reference count */
+-   view->gpu->reference.count += 100000000;
+-   view->refcount = 100000000;
+-
+    return &view->base;
+ }
+ 
+@@ -856,10 +842,8 @@
+ {
+    struct tegra_sampler_view *view = to_tegra_sampler_view(pview);
+ 
++   pipe_sampler_view_release(view->gpu);
+    pipe_resource_reference(&view->base.texture, NULL);
+-   /* adjust private reference count */
+-   p_atomic_add(&view->gpu->reference.count, -view->refcount);
+-   pipe_sampler_view_reference(&view->gpu, NULL);
+    free(view);
+ }
+ 
+--- a/src/gallium/drivers/tegra/tegra_context.h
++++ b/src/gallium/drivers/tegra/tegra_context.h
+@@ -47,7 +47,6 @@
+ struct tegra_sampler_view {
+    struct pipe_sampler_view base;
+    struct pipe_sampler_view *gpu;
+-   unsigned int refcount;
+ };
+ 
+ static inline struct tegra_sampler_view *

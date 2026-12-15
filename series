@@ -15,3 +15,4 @@ patches/0014-nvc0-negotiate-native-image-l2.patch
 patches/0015-nouveau-stage-static-gart-l2-uploads.patch
 patches/0016-egl-wayland-initial-feedback.patch
 patches/0017-nir-reserve-clone-map.patch
+patches/0018-tegra-balance-sampler-view-references.patch
