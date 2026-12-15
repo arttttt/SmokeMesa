@@ -1,0 +1,23 @@
+Subject: [PATCH] tegra: Close the screen's display and render node fds
+
+The Tegra winsys duplicates the caller's display fd. Tegra also opens
+a render node and Nouveau duplicates it for its own screen. Both Tegra
+descriptors remain open after successful screen destruction.
+
+Close the two owned fds after releasing the GPU screen. The original
+display fd is still owned by the caller.
+
+Fixes: 1755f608f520 ("tegra: Initial support")
+Link: https://gitlab.freedesktop.org/mesa/mesa/-/commit/1755f608f5201e0a23f00cc3ea1b01edd07eb6ef
+
+--- a/src/gallium/drivers/tegra/tegra_screen.c
++++ b/src/gallium/drivers/tegra/tegra_screen.c
+@@ -51,6 +51,8 @@
+    struct tegra_screen *screen = to_tegra_screen(pscreen);
+ 
+    screen->gpu->destroy(screen->gpu);
++   close(screen->gpu_fd);
++   close(screen->fd);
+    free(pscreen);
+ }
+ 
