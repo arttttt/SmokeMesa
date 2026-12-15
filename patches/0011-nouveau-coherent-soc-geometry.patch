@@ -1,0 +1,84 @@
+Subject: [PATCH] nouveau: request coherent GART for dedicated static geometry on SoCs
+
+Vertex and index buffers above the slab allocator's limit fall back
+to dedicated GART objects. On non-snooping GPUs a cached CPU mapping
+can require cleaning every page at each submission even for static
+geometry loaded just once. Use the same mapping policy as small slab
+allocations for these buffers.
+
+Limit the additional flag to dedicated buffers with a single vertex
+or index bind and default or immutable usage. Keep the existing
+CPU and GPU waits. Staging, shared and persistent buffers, and discrete
+GPUs retain the previous policy.
+
+--- a/src/gallium/drivers/nouveau/nouveau_mm.h
++++ b/src/gallium/drivers/nouveau/nouveau_mm.h
+@@ -20,8 +20,16 @@
+ nouveau_mm_destroy(struct nouveau_mman *);
+ 
+ extern struct nouveau_mm_allocation *
+-nouveau_mm_allocate(struct nouveau_mman *, uint32_t size,
+-                    struct nouveau_bo **, uint32_t *offset);
++nouveau_mm_allocate_flags(struct nouveau_mman *, uint32_t size,
++                          struct nouveau_bo **, uint32_t *offset,
++                          uint32_t dedicated_flags);
++
++static inline struct nouveau_mm_allocation *
++nouveau_mm_allocate(struct nouveau_mman *cache, uint32_t size,
++                    struct nouveau_bo **bo, uint32_t *offset)
++{
++   return nouveau_mm_allocate_flags(cache, size, bo, offset, 0);
++}
+ 
+ extern void
+ nouveau_mm_free(struct nouveau_mm_allocation *);
+--- a/src/gallium/drivers/nouveau/nouveau_mm.c
++++ b/src/gallium/drivers/nouveau/nouveau_mm.c
+@@ -176,8 +176,9 @@
+ 
+ /* @return token to identify slab or NULL if we just allocated a new bo */
+ struct nouveau_mm_allocation *
+-nouveau_mm_allocate(struct nouveau_mman *cache,
+-                    uint32_t size, struct nouveau_bo **bo, uint32_t *offset)
++nouveau_mm_allocate_flags(struct nouveau_mman *cache, uint32_t size,
++                          struct nouveau_bo **bo, uint32_t *offset,
++                          uint32_t dedicated_flags)
+ {
+    struct mm_bucket *bucket;
+    struct mm_slab *slab;
+@@ -186,8 +187,8 @@
+ 
+    bucket = mm_bucket_by_size(cache, size);
+    if (!bucket) {
+-      ret = nouveau_bo_new(cache->dev, cache->domain, 0, size, &cache->config,
+-                           bo);
++      ret = nouveau_bo_new(cache->dev, cache->domain | dedicated_flags, 0,
++                           size, &cache->config, bo);
+       if (ret)
+          debug_printf("bo_new(%x, %x): %i\n",
+                       size, cache->config.nv50.memtype, ret);
+--- a/src/gallium/drivers/nouveau/nouveau_buffer.c
++++ b/src/gallium/drivers/nouveau/nouveau_buffer.c
+@@ -59,8 +59,20 @@
+       NOUVEAU_DRV_STAT(screen, buf_obj_current_bytes_vid, buf->base.width0);
+    } else
+    if (domain == NOUVEAU_BO_GART) {
+-      buf->mm = nouveau_mm_allocate(screen->mm_GART, size,
+-                                    &buf->bo, &buf->offset);
++      const struct pipe_resource *res = &buf->base;
++      uint32_t flags = 0;
++
++      if ((res->bind == PIPE_BIND_VERTEX_BUFFER ||
++           res->bind == PIPE_BIND_INDEX_BUFFER) &&
++          (res->usage == PIPE_USAGE_DEFAULT || res->usage == PIPE_USAGE_IMMUTABLE) &&
++          !(res->flags & (PIPE_RESOURCE_FLAG_MAP_PERSISTENT |
++                          PIPE_RESOURCE_FLAG_MAP_COHERENT)) &&
++          screen->device->info.type == NV_DEVICE_TYPE_SOC &&
++          screen->drm->version >= 0x01000202)
++         flags = NOUVEAU_BO_COHERENT;
++
++      buf->mm = nouveau_mm_allocate_flags(screen->mm_GART, size,
++                                          &buf->bo, &buf->offset, flags);
+       if (!buf->bo)
+          return false;
+       NOUVEAU_DRV_STAT(screen, buf_obj_current_bytes_sys, buf->base.width0);
