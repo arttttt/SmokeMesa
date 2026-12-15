@@ -22,6 +22,9 @@ done
   printed hashes across builds.
 - `export` writes to an ordinary texture before exporting it via EGL. It
   imports that dma-buf and verifies reads and writes in both directions.
+  `busy-export` queues another 48 blended layers and requires a pending
+  fence immediately before creating the EGLImage. Check the PRIME ioctl
+  in the trace to distinguish a kernel wait from waiting inside EGL.
 
 ## Pressure and kernel counters
 

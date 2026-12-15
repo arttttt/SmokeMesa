@@ -48,6 +48,7 @@ parser.add_argument(
         "updates",
         "prime",
         "export",
+        "busy-export",
         "pressure",
         "attachments",
         "concurrent",
@@ -534,12 +535,23 @@ def attachments():
     g.glDeleteProgram(program)
 
 
-def export():
+def export(busy=False):
     # Export after the first GPU write. Reimport the exported storage, then check both directions.
     a, b = target(32)
     g.glTexParameteri(T, 0x2801, 0x2600)
     first = (51, 102, 204, 255)
     fill(first)
+    if busy:
+        program = overdraw()
+        g.glFenceSync.restype = v
+        g.glClientWaitSync.argtypes = [v, u, c_uint64]
+        g.glDrawArraysInstanced(4, 0, 6, 48)
+        fence = v(g.glFenceSync(0x9117, 0))
+        assert fence and not g.glGetError()
+        g.glFlush()
+        assert g.glClientWaitSync(fence, 0, 0) == 0x911B, "GPU already idle"
+        first = (99, 102, 204, 255)
+        print("pending before EGLImage", time.monotonic_ns())
     image = eglimg(d, ctx, 0x30B1, a.value, attrib(0x30D2, 1))
     assert image, hex(e.eglGetError())
     fourcc = i()
@@ -555,6 +567,14 @@ def export():
     assert export_image(d, image, byref(fd), byref(stride), byref(offset)), hex(
         e.eglGetError()
     )
+    if busy:
+        print("exported", time.monotonic_ns())
+        status = g.glClientWaitSync(fence, 0, 0)
+        print("post-export fence", hex(status))
+        assert status in (0x911A, 0x911B, 0x911C)
+        g.glDeleteSync(fence)
+        g.glDeleteProgram(program)
+        g.glDisable(0xBE2)
     print("export", hex(fourcc.value), hex(modifier.value), stride.value)
     attrs = [
         0x3057,
@@ -894,6 +914,7 @@ def updates():
     "shared": shared,
     "shared-reclaim": lambda: shared(True),
     "export": export,
+    "busy-export": lambda: export(True),
 }[args.case]()
 assert not g.glGetError()
 g.glDeleteBuffers(1, byref(quad))
