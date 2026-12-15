@@ -97,11 +97,17 @@ def swipe(count):
             ]
             if max(temps) > 78000:
                 raise RuntimeError("Cooling required")
-            bar.set_current_value(0)
-            time.sleep(0.6)
-            if bar.get_current_value() > 1:
+            # Kinetic scrolling may still update the adjustment after an
+            # AT-SPI reset. Require a settled origin before injecting a swipe.
+            for _ in range(4):
+                bar.set_current_value(0)
+                time.sleep(0.6)
+                if abs(bar.get_current_value()) <= 1:
+                    time.sleep(0.5)
+                    if abs(bar.get_current_value()) <= 1:
+                        break
+            else:
                 raise RuntimeError("Sidebar did not return to top")
-            time.sleep(0.5)
             start = time.monotonic()
             touch("NotifyTouchDown", "(sudd)", stream, 0, 96.0, 620.0)
             for step in range(1, 31):
@@ -111,7 +117,7 @@ def swipe(count):
                 )
             touch("NotifyTouchUp", "(u)", 0)
             duration = time.monotonic() - start
-            time.sleep(0.65)
+            time.sleep(1.25)
             result = {
                 "run": turn + 1,
                 "t": start,
@@ -165,7 +171,7 @@ def sample(count):
             group=user.pw_gid,
             extra_groups=os.getgrouplist(user.pw_name, user.pw_gid),
             check=True,
-            timeout=10 + count * 5,
+            timeout=10 + count * 8,
         )
         write("tracing_on", "0")
         for stats in trace.glob("per_cpu/cpu*/stats"):
