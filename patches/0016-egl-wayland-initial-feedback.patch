@@ -1,0 +1,27 @@
+Subject: [PATCH] egl/wayland: Roundtrip the surface queue for initial dma-buf feedback
+
+The feedback proxy inherits the surface queue from dmabuf_wrapper.
+The display roundtrip queues those events but does not dispatch them.
+If wait_for_free_buffer() dispatches the initial feedback after
+update_buffers() has checked received_dmabuf_feedback, the next frame
+invalidates a set of images already created with that same feedback.
+
+Dispatch the initial events on their own queue before allocating any
+images. Leave subsequent feedback, resize and buffer age handling alone.
+
+Fixes: 83916ae0b9b ("egl/wayland: add initial dma-buf feedback support")
+Link: https://gitlab.freedesktop.org/mesa/mesa/-/commit/83916ae0b9b920c521bf9bb3e5f82fb911b3a3cf
+
+--- a/src/egl/drivers/dri2/platform_wayland.c
++++ b/src/egl/drivers/dri2/platform_wayland.c
+@@ -830,7 +830,7 @@
+          goto cleanup_surf_wrapper;
+       }
+ 
+-      if (roundtrip(dri2_dpy) < 0)
++      if (wl_display_roundtrip_queue(dri2_dpy->wl_dpy, dri2_surf->wl_queue) < 0)
+          goto cleanup_dmabuf_feedback;
+    }
+ 
+-- 
+2.51.0

@@ -13,3 +13,4 @@ patches/0012-nouveau-cache-full-geometry-reads.patch
 patches/0013-nouveau-reuse-geometry-cache-for-ranges.patch
 patches/0014-nvc0-negotiate-native-image-l2.patch
 patches/0015-nouveau-stage-static-gart-l2-uploads.patch
+patches/0016-egl-wayland-initial-feedback.patch
