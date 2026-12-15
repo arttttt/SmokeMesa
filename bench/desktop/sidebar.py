@@ -42,12 +42,6 @@ def swipe(count):
             for child in children(obj):
                 yield from sidebar(child, depth + 1)
 
-    app = next(
-        obj
-        for obj in children(Atspi.get_desktop(0))
-        if obj.get_name() == "gnome-control-center"
-    )
-    bar = next(sidebar(app))
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 
     def call(dest, path, iface, method, sig=None, *args):
@@ -55,6 +49,21 @@ def swipe(count):
         return bus.call_sync(
             dest, path, iface, method, params, None, 0, 5000, None
         ).unpack()
+
+    # Reading every accessible name opens direct AT-SPI connections to
+    # unrelated apps. Older atk-bridge keeps those peers' pidfds alive.
+    (pid,) = call(
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "GetConnectionUnixProcessID",
+        "(s)",
+        "org.gnome.Settings",
+    )
+    app = next(
+        obj for obj in children(Atspi.get_desktop(0)) if obj.get_process_id() == pid
+    )
+    bar = next(sidebar(app))
 
     rd = "org.gnome.Mutter.RemoteDesktop"
     sc = "org.gnome.Mutter.ScreenCast"
