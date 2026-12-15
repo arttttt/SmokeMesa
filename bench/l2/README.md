@@ -25,7 +25,7 @@ done
 
 ## Pressure and kernel counters
 
-Boot the temporary SmokeMainline image built with `--l2-stats`. Stop the
+Boot the temporary SmokeMainline image with `patches/optional/l2-stats.patch` appended to its series. Stop the
 desktop. With 4 KiB pages the following root shell temporarily lowers the
 system-wide TTM page limit to 128 MiB. The render user must have read
 access to these scripts. The workload keeps 192 MiB of unique colors live.
@@ -48,6 +48,16 @@ access to these scripts. The workload keeps 192 MiB of unique colors live.
 Require increases in both `moves` and `restores` during pressure with no
 handoffs. Check `reused_pages` across successive cases and `handoff`
 around late export. Passing a pixel check alone does not establish eviction.
+
+Repeat the pressure command with `concurrent` to allocate 168 MiB in a
+second process during a GPU draw. Require an unsignalled GL fence after
+the first allocation, an intact CPU mapping and two correct frames.
+The GL fence alone cannot identify the object selected for eviction.
+
+Run `shared` at both limits. A second process imports a linear Nouveau BO
+via PRIME and uses CPU_PREP/FINI on its own handle. The GPU and CPU take
+turns changing opposite halves. Compare both after every handoff. A busy
+NOWAIT request is retried in blocking mode before touching the mapping.
 
 ## Adjacent CPU suballocations
 

@@ -8,7 +8,10 @@ import mmap
 import os
 import select
 import struct
+import subprocess
+import sys
 import time
+from contextlib import contextmanager
 from ctypes import (
     CDLL,
     CFUNCTYPE,
@@ -39,7 +42,17 @@ if not __debug__ or sizeof(c_void_p) != 4 or os.geteuid() == 0:
     raise SystemExit("Run with normal Python 3 as an unprivileged armhf render user")
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument(
-    "case", choices=["mesh", "updates", "prime", "export", "pressure", "attachments"]
+    "case",
+    choices=[
+        "mesh",
+        "updates",
+        "prime",
+        "export",
+        "pressure",
+        "attachments",
+        "concurrent",
+        "shared",
+    ],
 )
 args = parser.parse_args()
 e = CDLL("libEGL.so.1")
@@ -215,6 +228,158 @@ def pressure():
     for a, b, color in images:
         delete(a, b)
     print("pressure OK", len(images) * w * h, "pixels")
+
+
+@contextmanager
+def peer(fd=-1):
+    cmd = [
+        sys.executable,
+        "-B",
+        "-u",
+        str(Path(__file__).with_name("peer.py")),
+        str(w * h * 4),
+        str(fd),
+    ]
+    with subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        pass_fds=(fd,) if fd >= 0 else (),
+    ) as proc:
+
+        def receive(token):
+            msg = proc.stdout.readline().strip()
+            assert msg.startswith(token + " "), (token, msg)
+            print(msg)
+
+        def send(msg):
+            print(msg, file=proc.stdin, flush=True)
+
+        try:
+            receive("ready")
+            yield send, receive
+            proc.stdin.close()
+            assert proc.wait(timeout=5) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+def overdraw():
+    g.glDisable(0xBD0)
+    g.glEnable(0xBE2)
+    g.glBlendFunc(1, 1)
+    return pipeline(
+        b"attribute vec2 p; void main(){gl_Position=vec4(p,0.,1.);}",
+        b"precision highp float; void main(){gl_FragColor=vec4(1./255.,0.,0.,0.);}",
+    )
+
+
+def concurrent():
+    # Keep the second DRM client alive until after the next GPU write.
+    with peer() as (send, receive):
+        a, b = target(32)
+        program = overdraw()
+        g.glFenceSync.restype = v
+        g.glClientWaitSync.argtypes = [v, u, c_uint64]
+        g.glDrawArrays(4, 0, 6)
+        g.glFinish()
+        g.glClear(0x4000)
+        g.glDrawArraysInstanced(4, 0, 6, 96)
+        fence = v(g.glFenceSync(0x9117, 0))
+        assert fence and not g.glGetError()
+        g.glFlush()
+        start = time.monotonic_ns()
+        send("go")
+        receive("allocated")
+        status = g.glClientWaitSync(fence, 0, 0)
+        assert status in (0x911B, 0x911A, 0x911C), hex(status)
+        print(
+            "submit",
+            start,
+            "after first allocation",
+            time.monotonic_ns(),
+            "pending",
+            status == 0x911B,
+        )
+        assert g.glClientWaitSync(fence, 0, 3_000_000_000) in (0x911A, 0x911C)
+        print("observed completion", time.monotonic_ns())
+        g.glDeleteSync(fence)
+        receive("resident")
+        verify((96, 0, 0, 255), "in flight")
+        g.glDrawArrays(4, 0, 6)
+        verify((97, 0, 0, 255), "next draw")
+        send("done")
+        g.glDeleteProgram(program)
+        delete(a, b)
+        assert status == 0x911B, "no overlap, rerun"
+        print("concurrent OK", w * h * 2, "pixels")
+
+
+def shared():
+    import cpu_prep as gem
+
+    size = w * h * 4
+    for domain in (gem.GART, gem.GART | gem.COHERENT):
+        with open(gem.render_node(), "r+b", buffering=0) as owner:
+            handle, mapping = gem.allocate(owner, domain, size)
+            mapping.close()
+            req = struct.pack("IIi", handle, os.O_CLOEXEC | os.O_RDWR, -1)
+            fd = struct.unpack("IIi", fcntl.ioctl(owner, 0xC00C642D, req))[2]
+            try:
+                image = eglimg(
+                    d,
+                    None,
+                    0x3270,
+                    None,
+                    attrib(
+                        0x3057,
+                        w,
+                        0x3056,
+                        h,
+                        0x3271,
+                        0x34324241,
+                        0x3272,
+                        fd,
+                        0x3273,
+                        0,
+                        0x3274,
+                        w * 4,
+                        0x3443,
+                        0,
+                        0x3444,
+                        0,
+                    ),
+                )
+                assert image, hex(e.eglGetError())
+                a, b = bind_image(image)
+                g.glViewport(0, 0, w, h)
+                fill((0, 0, 0, 255))
+                program = overdraw()
+                pixels = create_string_buffer(size)
+                with peer(fd) as (send, receive):
+                    for step in range(4):
+                        g.glEnable(0x0C11)
+                        g.glScissor(0, h // 2, w, h // 2)
+                        g.glDrawArraysInstanced(4, 0, 6, 24)
+                        g.glDisable(0x0C11)
+                        g.glFlush()
+                        red = (step + 1) * 24
+                        send(f"{red} {step}")
+                        receive("checked")
+                        g.glReadPixels(0, 0, w, h, R, B, pixels)
+                        assert not g.glGetError()
+                        expected = bytes((0, 0, step + 1, 255)) * (size // 8) + bytes(
+                            (red, 0, 0, 255)
+                        ) * (size // 8)
+                        assert pixels.raw == expected, (domain, step)
+                g.glDeleteProgram(program)
+                delete(a, b)
+                assert drop(d, image)
+                print("shared OK", hex(domain), 4 * w * h, "pixels")
+            finally:
+                os.close(fd)
 
 
 def attachments():
@@ -716,6 +881,8 @@ def updates():
     "prime": prime,
     "pressure": pressure,
     "attachments": attachments,
+    "concurrent": concurrent,
+    "shared": shared,
     "export": export,
 }[args.case]()
 assert not g.glGetError()
