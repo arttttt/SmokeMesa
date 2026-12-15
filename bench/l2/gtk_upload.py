@@ -8,7 +8,7 @@ import time
 
 if not __debug__ or os.geteuid() == 0:
     raise SystemExit("Run in the unprivileged Wayland session with assertions enabled")
-os.environ["GSK_RENDERER"] = "gl"
+os.environ["GSK_RENDERER"] = "ngl"
 lib = c.CDLL("libgtk-4.so.1")
 ptr = c.c_void_p
 size = c.c_size_t
