@@ -135,3 +135,9 @@ mode and median milliseconds for submission, download and the combined
 operation. The 128 case replaces a separate layer on a cached background.
 Every 512 × 512 downloaded frame is compared with the expected BGRA bytes.
 Totals include synchronization and readback. They are not frame times.
+
+Use `check.py staging` under the same guard to compare 16 equal-sized
+updates with explicit waits, alternating heights and asynchronous updates.
+The monotonic interval in ns excludes the final full-frame validation.
+Correlate it with Nouveau GEM_NEW counts for the render process. Timings
+alone cannot show reuse. No intermediate readback displaces the upload BO.

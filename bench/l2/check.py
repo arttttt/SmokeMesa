@@ -46,6 +46,7 @@ parser.add_argument(
     choices=[
         "mesh",
         "uploads",
+        "staging",
         "compose",
         "updates",
         "prime",
@@ -870,6 +871,29 @@ def compose():
     g.glDeleteProgram(texture)
 
 
+def staging():
+    """Compare equal-size uploads with mismatched sizes and queued copies."""
+    side = 512
+    a, fb = target(32)
+    g.glBindTexture(T, a)
+    result = create_string_buffer(side * side * 4)
+    for mode in ("wait", "resize", "queued", "wait"):
+        data = [bytes((n + 10, 71, 20, 255)) * (side * side) for n in range(16)]
+        g.glFinish()
+        start = time.monotonic_ns()
+        for n, pixels in enumerate(data):
+            height = side - (8 if mode == "resize" and n % 2 == 0 else 0)
+            g.glTexSubImage2D(T, 0, 0, 0, side, height, R, B, pixels)
+            if mode != "queued":
+                g.glFinish()
+        g.glFinish()
+        end = time.monotonic_ns()
+        g.glReadPixels(0, 0, side, side, R, B, result)
+        assert not g.glGetError() and result.raw == data[-1]
+        print("staging", mode, start, end, round((end-start)/16e6, 3), flush=True)
+    delete(a, fb)
+
+
 def uploads():
     """Time staging and first consumption, checking every output pixel."""
     from ctypes import memmove
@@ -1082,6 +1106,7 @@ def updates():
 {
     "mesh": mesh,
     "uploads": uploads,
+    "staging": staging,
     "compose": compose,
     "updates": updates,
     "prime": prime,
