@@ -41,3 +41,31 @@ cc -O2 -I"$out" wayland-age.c "$out/xdg-shell.c" -o "$out/wayland-age" \
     $(pkg-config --cflags --libs wayland-client wayland-egl egl glesv2)
 "$out/wayland-age"
 ```
+
+## First-use GSK shader compilation
+
+Capture the programs in a separate run of the GTK application with
+`MESA_SHADER_CAPTURE_PATH` set to a new directory. Select the programs
+created during the swipe. The numeric filenames depend on earlier draws.
+Keep captures local. Supply each file in its original link order.
+
+Run as the desktop user under Wayland. The client uses Python 3, EGL and
+GLES 3.2. It handles GSK programs with one vertex shader, one fragment
+shader and numbered `IN` attributes. This example uses three captures.
+
+```sh
+cache=$(mktemp -d)
+for run in cold warm; do
+    MESA_SHADER_CACHE_DIR="$cache" python3 gtk-shaders.py \
+        15.shader_test 16.shader_test 17.shader_test >"$run.jsonl"
+done
+```
+
+Use a fresh cache for every pair and build. Check the renderer in the first
+record. Timing pairs are elapsed and calling-thread CPU milliseconds.
+`compile_ms` spans vertex compilation through link status. `draw` includes
+binding a dummy texture, program setup and completion of an offscreen draw.
+`bounds_ns` contains monotonic timestamps at the start and after each of
+the four stages. Peak RSS covers the process so far. The first program can
+include one-time compiler setup. Check actual presentation separately with
+the Settings swipe and verify rendered pixels with `../l2/gtk_upload.py`.
