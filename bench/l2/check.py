@@ -614,19 +614,16 @@ def export(busy=False):
 def wait_for_resume():
     # Keep the unprivileged client and its buffers alive. Only the operator
     # controls system sleep, wakeup source and timeout.
-    def suspend_time():
-        return time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
-
-    initial = suspend_time()
-    start = time.monotonic()
+    success = Path("/sys/power/suspend_stats/success")
+    initial = int(success.read_text())
+    start = time.clock_gettime(time.CLOCK_BOOTTIME)
     print("ready-for-suspend", flush=True)
-    while time.monotonic() - start < 25:
+    while time.clock_gettime(time.CLOCK_BOOTTIME) - start < 25:
         time.sleep(0.1)
-        slept = suspend_time() - initial
-        if slept > 1:
-            print("suspended-seconds", round(slept, 3), flush=True)
+        if int(success.read_text()) > initial:
+            print("resume-count", initial + 1, flush=True)
             return
-    raise RuntimeError("No suspend longer than one second observed")
+    raise RuntimeError("Kernel reported no successful suspend")
 
 
 def prime(reclaim=False, resume=False):
