@@ -25,8 +25,9 @@ cpu_family = 'arm'
 cpu = 'cortex-a15'
 endian = 'little'
 [built-in options]
-c_args = ['-mcpu=cortex-a15', '-mfloat-abi=hard']
-cpp_args = ['-mcpu=cortex-a15', '-mfloat-abi=hard']
+# Keep the checkout path out of DWARF. Nouveau keys its shader cache on the ELF build ID.
+c_args = ['-mcpu=cortex-a15', '-mfloat-abi=hard', '-fdebug-compilation-dir=.']
+cpp_args = ['-mcpu=cortex-a15', '-mfloat-abi=hard', '-fdebug-compilation-dir=.']
 EOF
 build=build
 stage=stage
