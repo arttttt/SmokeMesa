@@ -159,6 +159,10 @@ def sample(count):
             "devfreq/devfreq_frequency",
         ):
             write(f"events/{event}/enable", "1")
+        l2 = "events/nouveau_gart/nouveau_l2_drain/enable"
+        tracing_l2 = (trace / l2).exists()
+        if tracing_l2:
+            write(l2, "1")
         write("tracing_on", "1")
         initial = read(cpu / "scaling_cur_freq")
         initial_gpu = read(gpu / "cur_freq")
@@ -181,6 +185,7 @@ def sample(count):
     finally:
         trace.rmdir()
     flips = {}
+    drains = []
     freqs = [(0, initial)]
     gpu_freqs = [(0, initial_gpu)]
     for row in lines:
@@ -192,6 +197,12 @@ def sample(count):
             seq = re.search(r"crtc=0, seq=(\d+)", data)
             if seq:
                 flips.setdefault(int(seq[1]), float(t))
+        elif event == "nouveau_l2_drain":
+            values = dict(re.findall(r"(\w+)=(-?\d+)", data))
+            if int(values["ret"]):
+                raise RuntimeError("L2 drain failed")
+            end = float(t)
+            drains.append((end - int(values["ns"]) * 1e-9, end, int(values["move"])))
         elif event == "cpu_frequency" and "cpu_id=0" in data:
             freqs.append((float(t), int(re.search(r"state=(\d+)", data)[1])))
         elif event == "devfreq_frequency" and "57000000.gpu" in data:
@@ -221,6 +232,8 @@ def sample(count):
     if not flips:
         raise RuntimeError("No DRM delivery events")
     all_gaps = []
+    bins = {False: [], True: []}
+    by_path = [0, 0]
     for row in result.stdout.splitlines():
         item = json.loads(row)
         start = item.pop("t")
@@ -232,6 +245,17 @@ def sample(count):
             print("invalid", json.dumps(item))
             continue
         all_gaps.extend(b for a, b in gaps)
+        if tracing_l2:
+            # Attribute only time inside consecutive flip intervals.
+            # Sum per-call overlap; overlapping CPUs may contribute twice.
+            for a, b in gaps:
+                lo, hi = start + a / 1000, start + (a + b) / 1000
+                total = 0.0
+                for begin, end, move in drains:
+                    if lo <= end < hi:
+                        by_path[move] += 1
+                    total += max(0, min(hi, end) - max(lo, begin))
+                bins[b > 25].append(total * 1e6)
         item.update(
             first=round(events[0], 1),
             intervals=len(gaps),
@@ -242,6 +266,18 @@ def sample(count):
             gpu_mhz=round(avg(gpu_freqs, start, start + 0.2) / 200000),
         )
         print(json.dumps(item))
+    if tracing_l2:
+        print("L2 all/window_free/window_move", len(drains), *by_path)
+        for slow, times in bins.items():
+            if times:
+                print(
+                    "L2 slow" if slow else "L2 normal",
+                    "gaps/hit/sum_us/max_us",
+                    len(times),
+                    sum(t > 0 for t in times),
+                    round(sum(times), 1),
+                    round(max(times), 1),
+                )
     if not all_gaps:
         raise RuntimeError("No valid swipe")
     print(

@@ -19,7 +19,9 @@ done
   including GPU copies, CPU mapping, partial flushes and orphaning.
 - `prime` alternates two contexts and compares six frames with the first CPU
   reads from a linear Tegra dma-buf after fence completion. Compare the
-  printed hashes across builds.
+  printed hashes across builds. At the reduced TTM limit, repeat with
+  `prime-reclaim` to retain the same Tegra dma-buf across six rounds of
+  reclaim. Its timing includes the other process, so compare hashes only.
 - `export` writes to an ordinary texture before exporting it via EGL. It
   imports that dma-buf and verifies reads and writes in both directions.
   `busy-export` queues another 48 blended layers and requires a pending

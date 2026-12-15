@@ -47,6 +47,7 @@ parser.add_argument(
         "mesh",
         "updates",
         "prime",
+        "prime-reclaim",
         "export",
         "busy-export",
         "pressure",
@@ -609,7 +610,7 @@ def export(busy=False):
     print("late PRIME export OK")
 
 
-def prime():
+def prime(reclaim=False):
     vs = b"#version 300 es\nlayout(location=0) in vec2 p;void main(){gl_Position=vec4(p,0.,1.);}"
     src = pipeline(
         vs,
@@ -720,6 +721,14 @@ def prime():
         assert not g.glGetError()
         start = time.monotonic()
         g.glFlush()
+        if reclaim:
+            # Keep the exported Tegra image, EGL import and CPU mapping
+            # alive while a separate Nouveau client reclaims native pages.
+            with peer() as (start_pressure, wait):
+                start_pressure("go")
+                wait("allocated")
+                wait("resident")
+                start_pressure("done")
         events = poll.poll(1800)
         assert events and (events[0][1] & select.POLLIN), events
         fence = time.monotonic()
@@ -908,6 +917,7 @@ def updates():
     "mesh": mesh,
     "updates": updates,
     "prime": prime,
+    "prime-reclaim": lambda: prime(True),
     "pressure": pressure,
     "attachments": attachments,
     "concurrent": concurrent,
