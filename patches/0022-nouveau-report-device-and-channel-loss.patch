@@ -7,7 +7,11 @@ the existing submission path without polling the kernel every frame.
 Linux also returns ENODEV on GEM_PUSHBUF for a killed FIFO. Remember
 that loss on the affected FIFO shared by graphics contexts, without
 marking the entire device gone or assuming unrelated work is idle.
-Test that distinction separately from unplug and transient failures.
+Report each loss once per context across callbacks and polling, as
+specified by Gallium. Test both paths independently of unplug and
+transient failures.
+
+Link: https://docs.mesa3d.org/gallium/context.html#device-resets
 
 Link: https://github.com/aurora-silicon/mesa/commit/8a74532c1094f246e9b5df0236d151a2a949d8a5
 Link: https://github.com/aurora-silicon/mesa/commit/8d3543805b7896a8353a6f21c037ce6022b06cde
@@ -163,10 +167,10 @@ index e3f4da98677..bc90365f1c4 100644
  }
  
 diff --git a/src/gallium/drivers/nouveau/nouveau_screen.c b/src/gallium/drivers/nouveau/nouveau_screen.c
-index b144b8977e7..b84d76f6941 100644
+index b144b8977e7..c28d9e48ba1 100644
 --- a/src/gallium/drivers/nouveau/nouveau_screen.c
 +++ b/src/gallium/drivers/nouveau/nouveau_screen.c
-@@ -490,6 +490,43 @@ nouveau_screen_fini(struct nouveau_screen *screen)
+@@ -490,6 +490,50 @@ nouveau_screen_fini(struct nouveau_screen *screen)
     nouveau_fence_list_destroy(&screen->fence);
  }
  
@@ -175,9 +179,16 @@ index b144b8977e7..b84d76f6941 100644
 +{
 +   struct nouveau_context *nv = nouveau_context(pipe);
 +
++   /* Loss is permanent, but Gallium reports it once per context, by
++    * callback or by query. Other contexts on this FIFO report separately.
++    */
++   if (nv->reset_notified)
++      return PIPE_NO_RESET;
 +   if (unlikely(nouveau_screen_is_device_lost(nv->screen)))
 +      nv->reset_status = PIPE_UNKNOWN_CONTEXT_RESET;
 +
++   if (nv->reset_status != PIPE_NO_RESET)
++      nv->reset_notified = true;
 +   return nv->reset_status;
 +}
 +
@@ -210,7 +221,7 @@ index b144b8977e7..b84d76f6941 100644
  static void
  nouveau_set_debug_callback(struct pipe_context *pipe,
                             const struct util_debug_callback *cb)
-@@ -508,6 +545,8 @@ nouveau_context_init(struct nouveau_context *context, struct nouveau_screen *scr
+@@ -508,6 +552,8 @@ nouveau_context_init(struct nouveau_context *context, struct nouveau_screen *scr
     int ret;
  
     context->pipe.set_debug_callback = nouveau_set_debug_callback;
@@ -399,10 +410,10 @@ index 5a3d06111ca..4e0c1f6dd27 100644
  
 diff --git a/src/gallium/drivers/nouveau/tests/test_nouveau_unplug.c b/src/gallium/drivers/nouveau/tests/test_nouveau_unplug.c
 new file mode 100644
-index 00000000000..90deecce545
+index 00000000000..272eba5e91c
 --- /dev/null
 +++ b/src/gallium/drivers/nouveau/tests/test_nouveau_unplug.c
-@@ -0,0 +1,602 @@
+@@ -0,0 +1,620 @@
 +/*
 + * Copyright 2026 Aurora Silicon
 + * SPDX-License-Identifier: MIT
@@ -720,7 +731,7 @@ index 00000000000..90deecce545
 +   CHECK(f.dev->device_lost);
 +   CHECK(f.reset.calls == 1);
 +   CHECK(f.reset.status == PIPE_UNKNOWN_CONTEXT_RESET);
-+   CHECK(f.ctx.pipe.get_device_reset_status(&f.ctx.pipe) == PIPE_UNKNOWN_CONTEXT_RESET);
++   CHECK(f.ctx.pipe.get_device_reset_status(&f.ctx.pipe) == PIPE_NO_RESET);
 +
 +   /* Subsequent fence wait (st_finish -> nouveau_screen_fence_finish) must not crash. */
 +   CHECK(!nouveau_fence_wait(fence, NULL));
@@ -832,7 +843,7 @@ index 00000000000..90deecce545
 +   CHECK(!nouveau_fence_next_if_current(&f.ctx, fence));
 +   CHECK(f.dev->device_lost);
 +   CHECK(f.reset.calls == 1);
-+   CHECK(f.ctx.pipe.get_device_reset_status(&f.ctx.pipe) == PIPE_UNKNOWN_CONTEXT_RESET);
++   CHECK(f.ctx.pipe.get_device_reset_status(&f.ctx.pipe) == PIPE_NO_RESET);
 +
 +   nouveau_fence_ref(NULL, &fence, &f.screen);
 +   fixture_fini(&f);
@@ -987,7 +998,24 @@ index 00000000000..90deecce545
 +   g_mock_pushbuf_err = 0;
 +   PUSH_KICK(f.ctx.pushbuf);
 +   CHECK(f.reset.calls == 1);
-+   CHECK(f.ctx.pipe.get_device_reset_status(&f.ctx.pipe) == PIPE_UNKNOWN_CONTEXT_RESET);
++   CHECK(f.ctx.pipe.get_device_reset_status(&f.ctx.pipe) == PIPE_NO_RESET);
++   fixture_fini(&f);
++}
++
++static void
++test_channel_loss_poll_once(void)
++{
++   struct test_fixture f;
++   fixture_init(&f);
++   struct pipe_context *pipe = &f.ctx.pipe;
++   pipe->set_device_reset_callback(pipe, NULL);
++   PUSH_DATA(f.ctx.pushbuf, 0x12345678);
++   g_mock_pushbuf_err = -ENODEV;
++   PUSH_KICK(f.ctx.pushbuf);
++   CHECK(f.reset.calls == 0);
++   CHECK(pipe->get_device_reset_status(pipe) == PIPE_UNKNOWN_CONTEXT_RESET);
++   CHECK(pipe->get_device_reset_status(pipe) == PIPE_NO_RESET);
++   CHECK(nouveau_channel_is_lost(f.screen.channel));
 +   fixture_fini(&f);
 +}
 +
@@ -1002,7 +1030,8 @@ index 00000000000..90deecce545
 +   test_live_device_map_failure_does_not_rewind_busy_bo();
 +   test_live_device_failed_submit_does_not_rewind_busy_bo();
 +   test_channel_loss();
-+   printf("PASS: test_nouveau_unplug (8/8)\n");
++   test_channel_loss_poll_once();
++   printf("PASS: test_nouveau_unplug (9/9)\n");
 +   return 0;
 +}
 diff --git a/src/gallium/winsys/nouveau/drm/nouveau.c b/src/gallium/winsys/nouveau/drm/nouveau.c
