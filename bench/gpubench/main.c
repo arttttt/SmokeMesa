@@ -169,12 +169,28 @@ static void draw(enum workload test, GLint uniform, int frame, void *data)
 	glFinish();
 }
 
-static void measure(enum workload test, const char *key, double scale,
+static const char *const names[] = {
+	[BLEND] = "fill_blend_Mpix_s", [ALU] = "alu_fps",
+	[TEXTURE] = "tex_Mtexel_s", [GEOMETRY] = "geom_Mtri_s",
+	[UPLOAD] = "upload_MB_s", [READBACK] = "readback_MB_s"
+};
+
+static unsigned tests;
+
+static void measure(enum workload test, double scale,
 		    GLint uniform, void *data)
 {
 	int frame = 0, count = 0;
 	double start, elapsed;
 
+	if (!(tests & (1u << test))) {
+		/* Readback needs the preceding grid and small upload, even alone. */
+		if ((tests & (1u << READBACK)) && (test == GEOMETRY || test == UPLOAD))
+			draw(test, uniform, 0, data);
+		return;
+	}
+	printf("begin=%s monotonic=%.6f\n", names[test], seconds());
+	fflush(stdout);
 	REQUIRE(glGetError() == GL_NO_ERROR);
 	start = seconds();
 	while (seconds() - start < .5)
@@ -188,7 +204,7 @@ static void measure(enum workload test, const char *key, double scale,
 	} while (elapsed < 4.0);
 	REQUIRE(glGetError() == GL_NO_ERROR);
 	printf("%s %.3f iterations=%d time=%.6f start=%.6f\n",
-	       key, scale * count / elapsed, count, elapsed, start);
+	       names[test], scale * count / elapsed, count, elapsed, start);
 	fflush(stdout);
 }
 
@@ -208,14 +224,17 @@ static void run(void)
 	REQUIRE(c >= 0);
 	glEnable(GL_BLEND);
 	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-	measure(BLEND, "fill_blend_Mpix_s", 8. * PIXELS / 1e6, c, NULL);
+	measure(BLEND, 8. * PIXELS / 1e6, c, NULL);
 	glDisable(GL_BLEND);
 
-	GLuint alu = pipeline(maths);
-	bind_mesh(alu, quad);
-	GLint t = glGetUniformLocation(alu, "t");
-	REQUIRE(t >= 0);
-	measure(ALU, "alu_fps", 1., t, NULL);
+	GLuint alu = 0;
+	if (tests & (1u << ALU)) {
+		alu = pipeline(maths);
+		bind_mesh(alu, quad);
+		GLint t = glGetUniformLocation(alu, "t");
+		REQUIRE(t >= 0);
+		measure(ALU, 1., t, NULL);
+	}
 
 	uint8_t *input = malloc(H * H * 4);
 	REQUIRE(input);
@@ -227,24 +246,25 @@ static void run(void)
 	GLint sampler = glGetUniformLocation(tex, "s");
 	REQUIRE(sampler >= 0);
 	glUniform1i(sampler, 0);
-	measure(TEXTURE, "tex_Mtexel_s", 2. * 4. * PIXELS / 1e6, -1, NULL);
+	measure(TEXTURE, 2. * 4. * PIXELS / 1e6, -1, NULL);
 
 	GLuint grid = mesh(COLS, ROWS);
 	bind_mesh(color, grid);
 	glUniform4f(c, .2f, .8f, .4f, 1.f);
-	measure(GEOMETRY, "geom_Mtri_s", 2. * TRIANGLES / 1e6, -1, NULL);
+	measure(GEOMETRY, 2. * TRIANGLES / 1e6, -1, NULL);
 
 	GLuint small = rgba(SIDE, SIDE, GL_LINEAR, NULL);
 	bind_mesh(tex, quad);
-	measure(UPLOAD, "upload_MB_s", 4. * SIDE * SIDE / 1e6, -1, input);
+	measure(UPLOAD, 4. * SIDE * SIDE / 1e6, -1, input);
 	uint8_t *pixels = calloc(PIXELS, 4);
 	REQUIRE(pixels);
-	measure(READBACK, "readback_MB_s", 4. * PIXELS / 1e6, -1, pixels);
+	measure(READBACK, 4. * PIXELS / 1e6, -1, pixels);
 
 	/* The middle of the grid is untouched by the 64 x 64 upload draw. */
 	const uint8_t *center = pixels + 4 * (W * (H / 2) + W / 2);
-	REQUIRE(abs(center[0] - 51) <= 1 && abs(center[1] - 204) <= 1 &&
-		abs(center[2] - 102) <= 1 && center[3] == 255);
+	if (tests & (1u << READBACK))
+		REQUIRE(abs(center[0] - 51) <= 1 && abs(center[1] - 204) <= 1 &&
+			abs(center[2] - 102) <= 1 && center[3] == 255);
 	free(pixels);
 	free(input);
 	glDeleteFramebuffers(1, &fbo);
@@ -254,7 +274,8 @@ static void run(void)
 	glDeleteBuffers(1, &grid);
 	glDeleteBuffers(1, &quad);
 	glDeleteProgram(color);
-	glDeleteProgram(alu);
+	if (alu)
+		glDeleteProgram(alu);
 	glDeleteProgram(tex);
 }
 
@@ -269,9 +290,22 @@ int main(int argc, char **argv)
 	EGLConfig chosen;
 	EGLint count;
 
-	if (argc != 2) {
-		fprintf(stderr, "Usage: %s /dev/dri/renderDNNN\n", argv[0]);
+	if (argc < 2) {
+		fprintf(stderr, "Usage: %s /dev/dri/renderDNNN [metric ...]\n", argv[0]);
 		return EXIT_FAILURE;
+	}
+	if (argc == 2)
+		tests = (1u << (READBACK + 1)) - 1;
+	for (int arg = 2; arg < argc; ++arg) {
+		int i;
+		for (i = BLEND; i <= READBACK; ++i)
+			if (!strcmp(names[i], argv[arg]))
+				break;
+		if (i > READBACK) {
+			fprintf(stderr, "Unknown metric: %s\n", argv[arg]);
+			return EXIT_FAILURE;
+		}
+		tests |= 1u << i;
 	}
 	EGLDisplay dpy = display_for(argv[1]);
 	REQUIRE(dpy != EGL_NO_DISPLAY && eglInitialize(dpy, NULL, NULL));
