@@ -57,3 +57,13 @@ models two consecutive CPU accesses without an intervening submission or
 CPU_FINI. The kernel sees a whole-object CPU_PREP for the second access.
 No GPU writes are submitted. Both suballocations must keep their contents.
 The printed times include Python ioctl overhead.
+
+## Measure the real submission path
+
+As root on armhf, run
+`python3 profile.py 8 $(pgrep -x gnome-shell) $(pgrep -x gnome-control-c)`
+and scroll the Settings sidebar. The script creates an isolated tracefs
+instance for the existing threads, then removes it. No raw trace is saved.
+Durations are wall times, including waits and tracing overhead. DMA events
+are counted inside the calling thread's ioctl interval. An empty count
+does not exclude work by other threads or in GPU firmware.
