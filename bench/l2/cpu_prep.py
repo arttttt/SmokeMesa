@@ -34,7 +34,7 @@ def allocate(fd, domain, size):
     return handle, mmap.mmap(fd.fileno(), size, flags=mmap.MAP_SHARED, offset=offset)
 
 
-def check(domain, size, finish):
+def check(domain, size, finish, sparse):
     # Read a neighbouring range as another suballocation would. Neither
     # allocator reuse nor GPU work can explain a change to the original data.
     failed = 0
@@ -53,9 +53,17 @@ def check(domain, size, finish):
             mapping[split : split + 128] = expected_neighbor
             fcntl.ioctl(fd, CPU_FINI, end)
             for turn in range(32):
-                data = bytes([turn + 1]) * (split - start)
                 fcntl.ioctl(fd, CPU_PREP, write)
-                mapping[start:split] = data
+                if sparse:
+                    # Allocate lines on read and dirty just one byte in each.
+                    # Streaming full-line stores may bypass the cache.
+                    data = bytearray(mapping[start:split])
+                    for j in range(13, len(data), 64):
+                        data[j] ^= 0x55
+                        mapping[start + j] = data[j]
+                else:
+                    data = bytes([turn + 1]) * (split - start)
+                    mapping[start:split] = data
                 if finish:
                     fcntl.ioctl(fd, CPU_FINI, end)
                 then = time.monotonic_ns()
@@ -67,10 +75,11 @@ def check(domain, size, finish):
                 fcntl.ioctl(fd, CPU_FINI, end)
                 if value != data:
                     failed += 1
-                    lost += len(data) - value.count(turn + 1)
+                    lost += sum(a != b for a, b in zip(value, data, strict=True))
     print(
         "wc" if domain & COHERENT else "cached",
         size,
+        "sparse" if sparse else "full",
         "paired" if finish else "pending",
         f"failed={failed}/32 bytes={lost} median_prep_us={statistics.median(latencies) / 1000:.1f}",
     )
@@ -84,5 +93,6 @@ if __name__ == "__main__":
     for size in (4096, 65536, 1048576):
         for domain in (GART, GART | COHERENT):
             for finish in (True, False):
-                errors += check(domain, size, finish)
+                for sparse in (True, False):
+                    errors += check(domain, size, finish, sparse)
     raise SystemExit(int(errors != 0))
