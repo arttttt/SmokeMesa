@@ -1,0 +1,89 @@
+Subject: [PATCH] nouveau: reuse cached geometry for ranges and CPU updates
+
+After a synchronized full read, serve subranges from the same valid
+copy. Keep allocation lazy so inspecting a few bytes of a large buffer
+does not download the entire object.
+
+For ordinary CPU updates to a cached object, wait on the real BO as
+before, edit the cached range and copy just that range back at unmap.
+Bypass this for explicit flush, direct and unsynchronized maps. Never
+clear a GPU dirty bit on unmap. Leave all uncached uploads alone.
+
+--- a/src/gallium/drivers/nouveau/nouveau_buffer.c
++++ b/src/gallium/drivers/nouveau/nouveau_buffer.c
+@@ -15,6 +15,7 @@
+    struct pipe_transfer base;
+ 
+    uint8_t *map;
++   uint8_t *wc_dst;
+    struct nouveau_bo *bo;
+    struct nouveau_mm_allocation *mm;
+    uint32_t offset;
+@@ -306,6 +307,7 @@
+ 
+    tx->bo = NULL;
+    tx->map = NULL;
++   tx->wc_dst = NULL;
+ }
+ 
+ static inline void
+@@ -470,17 +472,23 @@
+ 
+    /* At this point, buf->domain == GART */
+ 
+-   /* Avoid reading a whole write-combined mapping on the CPU. Request
+-    * the cache only for a blocking full read. Fall back to the original
+-    * map if the staging allocation or the transfer failed.
++   /* Only a blocking full read may allocate or refresh the cache.
++    * Small reads can still use an existing, valid copy.
+     */
+-   if ((buf->status & NOUVEAU_BUFFER_STATUS_WC_GEOMETRY) &&
+-       (usage & PIPE_MAP_READ) &&
+-       !(usage & (PIPE_MAP_WRITE | PIPE_MAP_UNSYNCHRONIZED |
+-                  PIPE_MAP_DONTBLOCK | PIPE_MAP_DIRECTLY | PIPE_MAP_PERSISTENT)) &&
+-       box->x == 0 && box->width == resource->width0 &&
+-       nouveau_buffer_cache(nv, buf))
+-      return buf->data;
++   const bool cacheable = (buf->status & NOUVEAU_BUFFER_STATUS_WC_GEOMETRY) &&
++      !(usage & (PIPE_MAP_UNSYNCHRONIZED | PIPE_MAP_DONTBLOCK |
++                 PIPE_MAP_DIRECTLY | PIPE_MAP_PERSISTENT | PIPE_MAP_COHERENT |
++                 PIPE_MAP_THREAD_SAFE | PIPE_MAP_FLUSH_EXPLICIT));
++   const bool cached = cacheable && buf->data &&
++      !(buf->status & NOUVEAU_BUFFER_STATUS_DIRTY);
++
++   if (cacheable && (usage & PIPE_MAP_READ_WRITE) == PIPE_MAP_READ) {
++      if (cached)
++         return buf->data + box->x;
++      if (box->x == 0 && box->width == resource->width0 &&
++          nouveau_buffer_cache(nv, buf))
++         return buf->data;
++   }
+ 
+    if (nouveau_buffer_should_discard(buf, usage)) {
+       int ref = buf->base.reference.count - 1;
+@@ -503,6 +511,14 @@
+       return NULL;
+    }
+    map = (uint8_t *)buf->bo->map + buf->offset + box->x;
++
++   /* Keep the normal wait for CPU writes. Update the real storage
++    * at unmap without reading from a write-combined mapping.
++    */
++   if (cached && (usage & PIPE_MAP_WRITE)) {
++      tx->wc_dst = map;
++      return buf->data + box->x;
++   }
+ 
+    /* using kernel fences only if !buf->mm */
+    if ((usage & PIPE_MAP_UNSYNCHRONIZED) || !buf->mm)
+@@ -581,7 +597,9 @@
+    struct nouveau_transfer *tx = nouveau_transfer(transfer);
+ 
+    if (tx->base.usage & PIPE_MAP_WRITE) {
+-      if (buf->status & NOUVEAU_BUFFER_STATUS_WC_GEOMETRY)
++      if (tx->wc_dst)
++         memcpy(tx->wc_dst, buf->data + tx->base.box.x, tx->base.box.width);
++      else if (buf->status & NOUVEAU_BUFFER_STATUS_WC_GEOMETRY)
+          buf->status |= NOUVEAU_BUFFER_STATUS_DIRTY;
+ 
+       if (!(tx->base.usage & PIPE_MAP_FLUSH_EXPLICIT)) {

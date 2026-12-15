@@ -10,3 +10,4 @@ patches/0009-nvc0-soc-reuse-staging.patch
 patches/0010-nvc0-cache-repeated-readpixels.patch
 patches/0011-nouveau-coherent-soc-geometry.patch
 patches/0012-nouveau-cache-full-geometry-reads.patch
+patches/0013-nouveau-reuse-geometry-cache-for-ranges.patch
