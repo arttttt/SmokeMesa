@@ -52,6 +52,7 @@ parser.add_argument(
         "attachments",
         "concurrent",
         "shared",
+        "shared-reclaim",
     ],
 )
 args = parser.parse_args()
@@ -317,7 +318,7 @@ def concurrent():
         print("concurrent OK", w * h * 2, "pixels")
 
 
-def shared():
+def shared(reclaim=False):
     import cpu_prep as gem
 
     size = w * h * 4
@@ -368,6 +369,14 @@ def shared():
                         red = (step + 1) * 24
                         send(f"{red} {step}")
                         receive("checked")
+                        if reclaim and step == 1:
+                            # Keep all three VMAs (owner, EGL, CPU peer)
+                            # across reclaim and the following GPU submission.
+                            with peer() as (start, wait):
+                                start("go")
+                                wait("allocated")
+                                wait("resident")
+                                start("done")
                         g.glReadPixels(0, 0, w, h, R, B, pixels)
                         assert not g.glGetError()
                         expected = bytes((0, 0, step + 1, 255)) * (size // 8) + bytes(
@@ -883,6 +892,7 @@ def updates():
     "attachments": attachments,
     "concurrent": concurrent,
     "shared": shared,
+    "shared-reclaim": lambda: shared(True),
     "export": export,
 }[args.case]()
 assert not g.glGetError()

@@ -54,10 +54,14 @@ second process during a GPU draw. Require an unsignalled GL fence after
 the first allocation, an intact CPU mapping and two correct frames.
 The GL fence alone cannot identify the object selected for eviction.
 
-Run `shared` at both limits. A second process imports a linear Nouveau BO
+Run `shared` at the regular limit and `shared-reclaim` at 128 MiB. A second process imports a linear Nouveau BO
 via PRIME and uses CPU_PREP/FINI on its own handle. The GPU and CPU take
 turns changing opposite halves. Compare both after every handoff. A busy
 NOWAIT request is retried in blocking mode before touching the mapping.
+
+The latter adds a third process that allocates 168 MiB after the second
+CPU write, while the owner, EGL and CPU client keep their handles open.
+Check kernel counters or a diagnostic trace to confirm actual movement.
 
 ## Adjacent CPU suballocations
 
