@@ -27,43 +27,63 @@ def swipe(count):
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, Gio, GLib
 
-    def children(obj):
-        for j in range(obj.get_child_count()):
-            child = obj.get_child_at_index(j)
-            if child is not None:
-                yield child
-
-    def sidebar(obj, depth=0):
-        if obj.get_role_name() == "scroll bar":
-            area = obj.get_extents(Atspi.CoordType.WINDOW)
-            if area.x < 200 and area.height > 400:
-                yield obj
-        if depth < 15 and obj.get_child_count() < 15:
-            for child in children(obj):
-                yield from sidebar(child, depth + 1)
-
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 
-    def call(dest, path, iface, method, sig=None, *args):
+    def call(dest, path, iface, method, sig=None, *args, conn=bus):
         params = GLib.Variant(sig, args) if sig else None
-        return bus.call_sync(
+        return conn.call_sync(
             dest, path, iface, method, params, None, 0, 5000, None
         ).unpack()
 
-    # Reading every accessible name opens direct AT-SPI connections to
-    # unrelated apps. Older atk-bridge keeps those peers' pidfds alive.
-    (pid,) = call(
-        "org.freedesktop.DBus",
-        "/org/freedesktop/DBus",
-        "org.freedesktop.DBus",
-        "GetConnectionUnixProcessID",
-        "(s)",
-        "org.gnome.Settings",
+    # libatspi connects directly to peers even during desktop discovery.
+    # Stay on the shared accessibility bus so older atk-bridge instances
+    # do not retain pidfds for each invocation of this benchmark.
+    (address,) = call("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress")
+    flags = Gio.DBusConnectionFlags
+    a11y = Gio.DBusConnection.new_for_address_sync(
+        address, flags.AUTHENTICATION_CLIENT | flags.MESSAGE_BUS_CONNECTION, None, None
     )
-    app = next(
-        obj for obj in children(Atspi.get_desktop(0)) if obj.get_process_id() == pid
+
+    def owner_pid(conn, name):
+        return call(
+            "org.freedesktop.DBus", "/org/freedesktop/DBus",
+            "org.freedesktop.DBus", "GetConnectionUnixProcessID", "(s)", name,
+            conn=conn,
+        )[0]
+
+    accessible = "org.a11y.atspi.Accessible"
+    (apps,) = call(
+        "org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root",
+        accessible, "GetChildren", conn=a11y,
     )
-    bar = next(sidebar(app))
+    pid = owner_pid(bus, "org.gnome.Settings")
+    app, root = next(entry for entry in apps if owner_pid(a11y, entry[0]) == pid)
+
+    def query(path, iface, method, *args):
+        return call(app, path, iface, method, *args, conn=a11y)
+
+    def sidebar(path, depth=0):
+        (role,) = query(path, accessible, "GetRole")
+        if role == Atspi.Role.SCROLL_BAR:
+            (area,) = query(
+                path, "org.a11y.atspi.Component", "GetExtents",
+                "(u)", int(Atspi.CoordType.WINDOW),
+            )
+            if area[0] < 200 and area[3] > 400:
+                yield path
+        if depth < 15:
+            (children,) = query(path, accessible, "GetChildren")
+            if len(children) < 15:
+                for name, child in children:
+                    if name == app:
+                        yield from sidebar(child, depth + 1)
+
+    bar = next(sidebar(root))
+    props = "org.freedesktop.DBus.Properties"
+    value = ("org.a11y.atspi.Value", "CurrentValue")
+
+    def position():
+        return query(bar, props, "Get", "(ss)", *value)[0]
 
     rd = "org.gnome.Mutter.RemoteDesktop"
     sc = "org.gnome.Mutter.ScreenCast"
@@ -109,11 +129,11 @@ def swipe(count):
             # Kinetic scrolling may still update the adjustment after an
             # AT-SPI reset. Require a settled origin before injecting a swipe.
             for _ in range(4):
-                bar.set_current_value(0)
+                query(bar, props, "Set", "(ssv)", *value, GLib.Variant("d", 0.0))
                 time.sleep(0.6)
-                if abs(bar.get_current_value()) <= 1:
+                if abs(position()) <= 1:
                     time.sleep(0.5)
-                    if abs(bar.get_current_value()) <= 1:
+                    if abs(position()) <= 1:
                         break
             else:
                 raise RuntimeError("Sidebar did not return to top")
@@ -131,7 +151,7 @@ def swipe(count):
                 "run": turn + 1,
                 "t": start,
                 "duration": round(duration * 1000),
-                "distance": round(bar.get_current_value(), 1),
+                "distance": round(position(), 1),
                 "temp": max(temps) / 1000,
                 "ma": read(battery / "current_now") // 1000,
             }
