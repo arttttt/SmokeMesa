@@ -1,0 +1,30 @@
+Subject: [PATCH] tegra: Release the display GEM handle for scanout allocations
+
+tegra_screen_import_resource imports a new GPU allocation on the display
+device. Closing the temporary PRIME fd leaves the display handle alive,
+pinning the exported buffer until the display file is closed.
+
+Drop the handle when the wrapper dies, before releasing the Nouveau
+resource. Wrappers created from external handles never import a display
+handle and keep the zero from calloc.
+
+Fixes: 1755f608f520 ("tegra: Initial support")
+Link: https://gitlab.freedesktop.org/mesa/mesa/-/commit/1755f608f5201e0a23f00cc3ea1b01edd07eb6ef
+
+--- a/src/gallium/drivers/tegra/tegra_screen.c
++++ b/src/gallium/drivers/tegra/tegra_screen.c
+@@ -317,7 +317,14 @@
+ tegra_screen_resource_destroy(struct pipe_screen *pscreen,
+                               struct pipe_resource *presource)
+ {
++   struct tegra_screen *screen = to_tegra_screen(pscreen);
+    struct tegra_resource *resource = to_tegra_resource(presource);
++
++   /* Only fresh scanout allocations import a handle on the display fd.
++    * Release it before the GPU allocation can be recycled.
++    */
++   if (resource->handle)
++      drmCloseBufferHandle(screen->fd, resource->handle);
+ 
+    /* adjust private reference count */
+    p_atomic_add(&resource->gpu->reference.count, -resource->refcount);
