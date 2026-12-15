@@ -125,3 +125,13 @@ The four medians in microseconds cover a CPU copy, TexSubImage2D, a
 completion wait, then the first textured draw including its wait. These
 are synchronous stage timings. Each case checks all 512 × 512 pixels after
 each of 15 updates, including padding, untouched areas and old contents.
+
+### GTK 4
+
+In the unprivileged Wayland session run `python3 guard.py python3 -u gtk_upload.py`.
+This requires a GL renderer. Each line contains a GdkMemoryFormat (2 for
+RGBA, 0 for BGRA, 7 for RGB), texture width, row padding in bytes, reuse
+mode and median milliseconds for submission, download and the combined
+operation. The 128 case replaces a separate layer on a cached background.
+Every 512 × 512 downloaded frame is compared with the expected BGRA bytes.
+Totals include synchronization and readback. They are not frame times.
