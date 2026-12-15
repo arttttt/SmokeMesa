@@ -31,7 +31,7 @@ def allocate(fd, domain, size):
     handle, _, length, _, offset = result[:5]
     if length != size or not offset:
         raise RuntimeError("Unexpected GEM layout")
-    return handle, mmap.mmap(fd, size, flags=mmap.MAP_SHARED, offset=offset)
+    return handle, mmap.mmap(fd.fileno(), size, flags=mmap.MAP_SHARED, offset=offset)
 
 
 def check(domain, size, finish):
