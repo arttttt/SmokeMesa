@@ -1,0 +1,86 @@
+Subject: [PATCH] nouveau: cache synchronized full reads of write-combined geometry
+
+Reading a dedicated write-combined object from the CPU can be very
+slow on non-snooping SoCs. For a full read, use the existing buffer
+cache and copy engine. Leave small, non-blocking, explicit direct and
+read/write maps alone. Never change GPU addresses or replace storage
+behind another context.
+
+Track only the dedicated objects selected by the static geometry
+policy. The first read populates the cache lazily. CPU writes and
+buffer copies must mark it dirty just like other GPU writes. Do not
+rely on GPU_WRITING, which can be cleared by a subsequent draw.
+nouveau_transfer_read already copies the bytes to the cache.
+
+--- a/src/gallium/drivers/nouveau/nouveau_buffer.h
++++ b/src/gallium/drivers/nouveau/nouveau_buffer.h
+@@ -20,6 +20,7 @@
+ #define NOUVEAU_BUFFER_STATUS_GPU_READING (1 << 0)
+ #define NOUVEAU_BUFFER_STATUS_GPU_WRITING (1 << 1)
+ #define NOUVEAU_BUFFER_STATUS_DIRTY       (1 << 2)
++#define NOUVEAU_BUFFER_STATUS_WC_GEOMETRY (1 << 3)
+ #define NOUVEAU_BUFFER_STATUS_USER_PTR    (1 << 6)
+ #define NOUVEAU_BUFFER_STATUS_USER_MEMORY (1 << 7)
+ 
+--- a/src/gallium/drivers/nouveau/nouveau_buffer.c
++++ b/src/gallium/drivers/nouveau/nouveau_buffer.c
+@@ -75,6 +75,9 @@
+                                           &buf->bo, &buf->offset, flags);
+       if (!buf->bo)
+          return false;
++      if (flags && !buf->mm)
++         buf->status |= NOUVEAU_BUFFER_STATUS_WC_GEOMETRY |
++                        NOUVEAU_BUFFER_STATUS_DIRTY;
+       NOUVEAU_DRV_STAT(screen, buf_obj_current_bytes_sys, buf->base.width0);
+    } else {
+       assert(domain == 0);
+@@ -344,10 +347,8 @@
+       return false;
+ 
+    ret = nouveau_transfer_read(nv, &tx);
+-   if (ret) {
++   if (ret)
+       buf->status &= ~NOUVEAU_BUFFER_STATUS_DIRTY;
+-      memcpy(buf->data, tx.map, buf->base.width0);
+-   }
+    nouveau_buffer_transfer_del(nv, &tx);
+    return ret;
+ }
+@@ -469,6 +470,18 @@
+ 
+    /* At this point, buf->domain == GART */
+ 
++   /* Avoid reading a whole write-combined mapping on the CPU. Request
++    * the cache only for a blocking full read. Fall back to the original
++    * map if the staging allocation or the transfer failed.
++    */
++   if ((buf->status & NOUVEAU_BUFFER_STATUS_WC_GEOMETRY) &&
++       (usage & PIPE_MAP_READ) &&
++       !(usage & (PIPE_MAP_WRITE | PIPE_MAP_UNSYNCHRONIZED |
++                  PIPE_MAP_DONTBLOCK | PIPE_MAP_DIRECTLY | PIPE_MAP_PERSISTENT)) &&
++       box->x == 0 && box->width == resource->width0 &&
++       nouveau_buffer_cache(nv, buf))
++      return buf->data;
++
+    if (nouveau_buffer_should_discard(buf, usage)) {
+       int ref = buf->base.reference.count - 1;
+       nouveau_buffer_reallocate(nv->screen, buf, buf->domain);
+@@ -568,6 +581,9 @@
+    struct nouveau_transfer *tx = nouveau_transfer(transfer);
+ 
+    if (tx->base.usage & PIPE_MAP_WRITE) {
++      if (buf->status & NOUVEAU_BUFFER_STATUS_WC_GEOMETRY)
++         buf->status |= NOUVEAU_BUFFER_STATUS_DIRTY;
++
+       if (!(tx->base.usage & PIPE_MAP_FLUSH_EXPLICIT)) {
+          if (tx->map)
+             nouveau_transfer_write(nv, tx, 0, tx->base.box.width);
+@@ -605,6 +621,8 @@
+                     src->bo, src->offset + srcx, src->domain, size);
+ 
+       dst->status |= NOUVEAU_BUFFER_STATUS_GPU_WRITING;
++      if (dst->status & NOUVEAU_BUFFER_STATUS_WC_GEOMETRY)
++         dst->status |= NOUVEAU_BUFFER_STATUS_DIRTY;
+       nouveau_fence_ref(nv->fence, &dst->fence, nv->screen);
+       nouveau_fence_ref(nv->fence, &dst->fence_wr, nv->screen);
+ 
