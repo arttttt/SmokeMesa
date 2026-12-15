@@ -38,7 +38,9 @@ def node(driver):
 if not __debug__ or sizeof(c_void_p) != 4 or os.geteuid() == 0:
     raise SystemExit("Run with normal Python 3 as an unprivileged armhf render user")
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("case", choices=["mesh", "updates", "prime", "export", "pressure"])
+parser.add_argument(
+    "case", choices=["mesh", "updates", "prime", "export", "pressure", "attachments"]
+)
 args = parser.parse_args()
 e = CDLL("libEGL.so.1")
 g = CDLL("libGLESv2.so.2")
@@ -213,6 +215,149 @@ def pressure():
     for a, b, color in images:
         delete(a, b)
     print("pressure OK", len(images) * w * h, "pixels")
+
+
+def attachments():
+    "Two independent DRM clients share a TTM budget. No scanout or export."
+    from resource import RUSAGE_SELF, getrusage
+
+    import cpu_prep as gem
+
+    size = 1024
+    rb = 0x8D41
+    with open(gem.render_node(), "r+b", buffering=0) as client:
+        # Check the effective kind returned by the kernel for Mesa's requested
+        # 1x and 4x layouts. Keep these probes independent of the GL objects.
+        with open(gem.render_node(), "r+b", buffering=0) as query_fd:
+            for kind in (0xFE, 0xDF, 0x17, 0x19, 0x51, 0x53):
+                req = gem.LAYOUT.pack(
+                    0, gem.GART | gem.COHERENT, 1 << 20, 0, 0, 0, kind << 8, 0, 4096
+                )
+                info = gem.LAYOUT.unpack(fcntl.ioctl(query_fd, gem.GEM_NEW, req))
+                print("kind", hex(kind), "->", hex((info[6] >> 8) & 255))
+        linear = []
+        for domain in (gem.GART, gem.GART | gem.COHERENT):
+            pattern = bytes((index * 37 + domain) & 255 for index in range(256)) * (
+                1 << 14
+            )
+            handle, mapping = gem.allocate(client, domain, len(pattern))
+            fcntl.ioctl(client, gem.CPU_PREP, struct.pack("=II", handle, gem.WRITE))
+            mapping[:] = pattern
+            fcntl.ioctl(client, gem.CPU_FINI, struct.pack("=I", handle))
+            linear.append((handle, mapping, pattern))
+
+        program = pipeline(
+            b"attribute vec2 p; void main(){gl_Position=vec4(p,0.,1.);}",
+            b"precision mediump float; void main(){gl_FragColor=vec4(1.);}",
+        )
+        g.glFenceSync.restype = v
+        g.glClientWaitSync.argtypes = [v, u, c_uint64]
+        frames = []
+        g.glDisable(0xBD0)
+        g.glViewport(0, 0, size, size)
+        # Allocate 16 MiB at 1x and 192 MiB at 4x before reading any of them.
+        for index, samples in enumerate([0, 0] + [4] * 6):
+            frame = u()
+            buffers = (u * 2)()
+            g.glGenFramebuffers(1, byref(frame))
+            g.glBindFramebuffer(F, frame)
+            g.glGenRenderbuffers(2, buffers)
+            for obj, fmt, attachment in (
+                (buffers[0], 0x8058, 0x8CE0),
+                (buffers[1], 0x88F0, 0x821A),
+            ):
+                g.glBindRenderbuffer(rb, obj)
+                g.glRenderbufferStorageMultisample(rb, samples, fmt, size, size)
+                g.glFramebufferRenderbuffer(F, attachment, rb, obj)
+            assert g.glCheckFramebufferStatus(F) == 0x8CD5, hex(g.glGetError())
+            actual = i()
+            g.glGetIntegerv(0x80A9, byref(actual))
+            assert actual.value == samples, (actual.value, samples)
+            g.glClearColor(*map(c_float, (0, 0, (index + 1) / 255, 1)))
+            g.glClearDepthf(c_float(0.25))
+            g.glClearStencil(0)
+            g.glClear(0x4500)
+            g.glEnable(0x0C11)
+            g.glScissor(size // 2, 0, size // 2, size)
+            g.glClearDepthf(c_float(0.75))
+            g.glClear(0x0100)
+            g.glScissor(0, size // 2, size, size // 2)
+            g.glClearStencil(index + 1)
+            g.glClear(0x0400)
+            g.glDisable(0x0C11)
+            fence = v(g.glFenceSync(0x9117, 0))
+            assert fence and not g.glGetError()
+            g.glFlush()
+            frames.append((frame, buffers, fence))
+
+        # A mapped BO can fault back into RAM without a GPU submission.
+        # Inspect the bytes on the very first touch and again after CPU_PREP.
+        for handle, mapping, pattern in linear:
+            count = getrusage(RUSAGE_SELF).ru_minflt
+            for offset in range(0, len(pattern), 4096):
+                assert mapping[offset] == pattern[offset], offset
+            print(
+                "linear",
+                hex(pattern[0]),
+                "minor faults",
+                getrusage(RUSAGE_SELF).ru_minflt - count,
+            )
+            assert mapping[:] == pattern
+            fcntl.ioctl(client, gem.CPU_PREP, struct.pack("=II", handle, 0))
+            assert mapping[:] == pattern
+            fcntl.ioctl(client, gem.CPU_FINI, struct.pack("=I", handle))
+            mapping.close()
+
+    tex, resolve = target(32)
+    g.glViewport(0, 0, size, size)
+    pixels = create_string_buffer(size * size * 4)
+    for index, (frame, buffers, fence) in enumerate(frames):
+        wait = g.glClientWaitSync(fence, 0, 2_000_000_000)
+        assert wait in (0x911A, 0x911C), hex(wait)
+        g.glDeleteSync(fence)
+        g.glBindFramebuffer(F, frame)
+        # Red is selected by depth, green by stencil. Blue identifies the frame.
+        g.glEnable(0x0B71)
+        g.glDepthFunc(0x0201)
+        g.glColorMask(1, 0, 0, 0)
+        g.glDrawArrays(4, 0, 6)
+        g.glDisable(0x0B71)
+        g.glEnable(0x0B90)
+        g.glStencilFunc(0x0202, index + 1, 255)
+        g.glColorMask(0, 1, 0, 0)
+        g.glDrawArrays(4, 0, 6)
+        g.glDisable(0x0B90)
+        g.glColorMask(1, 1, 1, 1)
+        g.glBindFramebuffer(0x8CA9, resolve)
+        g.glBlitFramebuffer(0, 0, size, size, 0, 0, size, size, 0x4000, 0x2600)
+        g.glBindFramebuffer(F, resolve)
+        g.glReadPixels(0, 0, size, size, R, B, pixels)
+        assert not g.glGetError()
+        expected = b"".join(
+            (
+                bytes([0, green, index + 1, 255]) * (size // 2)
+                + bytes([255, green, index + 1, 255]) * (size // 2)
+            )
+            * (size // 2)
+            for green in (0, 255)
+        )
+        if pixels.raw != expected:
+            data = pixels.raw
+            pos = next(j for j, x in enumerate(data) if x != expected[j])
+            pos -= pos % 4
+            raise RuntimeError(
+                (
+                    index,
+                    pos // 4,
+                    data[pos : pos + 4].hex(),
+                    expected[pos : pos + 4].hex(),
+                )
+            )
+        g.glDeleteFramebuffers(1, byref(frame))
+        g.glDeleteRenderbuffers(2, buffers)
+        print("depth/stencil OK", index, "samples", 1 if index < 2 else 4)
+    delete(tex, resolve)
+    g.glDeleteProgram(program)
 
 
 def export():
@@ -570,6 +715,7 @@ def updates():
     "updates": updates,
     "prime": prime,
     "pressure": pressure,
+    "attachments": attachments,
     "export": export,
 }[args.case]()
 assert not g.glGetError()

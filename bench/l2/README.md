@@ -67,3 +67,13 @@ instance for the existing threads, then removes it. No raw trace is saved.
 Durations are wall times, including waits and tracing overhead. DMA events
 are counted inside the calling thread's ioctl interval. An empty count
 does not exclude work by other threads or in GPU firmware.
+
+Repeat the pressure procedure with `attachments` on a regular kernel
+(omit both reads of the optional stats file). One DRM client keeps mapped
+linear GART allocations, both cached and write-combined, without an L2 hint.
+A second uses 208 MiB of color and depth/stencil renderbuffers with GL
+fences. Every resolved pixel must match its expected quadrant and frame.
+Run once with the normal limit first to isolate rendering errors. The
+printed kind pairs are separate GEM_NEW probes of the kernel's layout
+selection. They do not sample the private GL handles. Minor faults indicate
+mapping activity, not the exact number of GPU pages evicted.
