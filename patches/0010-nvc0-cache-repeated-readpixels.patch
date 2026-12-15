@@ -1,0 +1,64 @@
+Subject: [PATCH] nvc0: opt into repeated ReadPixels caching on SoCs
+
+Separate the state tracker's ReadPixels cache from the general blit
+preference. On UMA, extra blits for uploads and conversions can hurt.
+Keep the existing policy for those transfers and only opt in for
+matching color reads to client memory. After invalidation require
+evidence of repeated reads again before allocating another full copy.
+
+The SoC path uses the same cache, invalidation and blit checks as other
+drivers. It does not keep a second copy for single reads of new frames.
+Drivers requesting normal blit transfers keep their existing behavior.
+
+See Mesa commit 1087c566e3496d08fe70bc0725073e3022716dc5 for the
+original UMA transfer policy.
+
+--- a/src/gallium/include/pipe/p_defines.h
++++ b/src/gallium/include/pipe/p_defines.h
+@@ -748,6 +748,8 @@
+    PIPE_TEXTURE_TRANSFER_DEFAULT = 0,
+    PIPE_TEXTURE_TRANSFER_BLIT = (1 << 0),
+    PIPE_TEXTURE_TRANSFER_COMPUTE = (1 << 1),
++   /* Allow cached ReadPixels without preferring blits for all transfers. */
++   PIPE_TEXTURE_TRANSFER_READPIXELS_CACHE = (1 << 2),
+ };
+ 
+ /**
+--- a/src/gallium/drivers/nouveau/nvc0/nvc0_screen.c
++++ b/src/gallium/drivers/nouveau/nvc0/nvc0_screen.c
+@@ -333,7 +333,8 @@
+    caps->query_memory_info = true;
+    caps->polygon_stipple = true;
+    caps->texture_transfer_modes =
+-      screen->base.vram_domain & NOUVEAU_BO_VRAM ? PIPE_TEXTURE_TRANSFER_BLIT : 0;
++      screen->base.vram_domain & NOUVEAU_BO_VRAM ? PIPE_TEXTURE_TRANSFER_BLIT :
++      dev->info.type == NV_DEVICE_TYPE_SOC ? PIPE_TEXTURE_TRANSFER_READPIXELS_CACHE : 0;
+    caps->fbfetch = class_3d >= NVE4_3D_CLASS ? 1 : 0; /* needs testing on fermi */
+    caps->seamless_cube_map_per_texture =
+    caps->shader_ballot = class_3d >= NVE4_3D_CLASS;
+--- a/src/mesa/state_tracker/st_cb_readpixels.c
++++ b/src/mesa/state_tracker/st_cb_readpixels.c
+@@ -392,7 +392,9 @@
+             return NULL;
+          }
+ 
+-         rb->use_readpix_cache = true;
++         /* Cache-only drivers should reconsider after every invalidation. */
++         if (st->prefer_blit_based_texture_transfer)
++            rb->use_readpix_cache = true;
+       }
+ 
+       /* Fill the cache */
+@@ -454,7 +456,11 @@
+       goto fallback;
+ 
+    if (!st->prefer_blit_based_texture_transfer) {
+-      goto fallback;
++      if (!(screen->caps.texture_transfer_modes & PIPE_TEXTURE_TRANSFER_READPIXELS_CACHE) ||
++          pack->BufferObj || (format != GL_RGBA && format != GL_BGRA) ||
++          !_mesa_format_matches_format_and_type(rb->Format, format, type,
++                                                pack->SwapBytes, NULL))
++         goto fallback;
+    }
+ 
+    /* This must be done after state validation. */

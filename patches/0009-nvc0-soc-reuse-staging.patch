@@ -1,0 +1,109 @@
+Subject: [PATCH] nvc0: reuse a bounded private texture staging buffer on SoCs
+
+Avoid allocating, faulting and tearing down a CPU mapping for every
+large tiled texture transfer. Keep at most one 16 MiB buffer per
+context. Never share it between outstanding maps or transfer directions.
+Keep the upload reference queued for release as before and check the
+copy fence before borrowing the extra reference. A busy or mismatched
+buffer is not a reason to block new work.
+
+Always go through BO_MAP, even for an existing mapping. This submits
+the readback copy, waits for it and synchronizes CPU access.
+
+--- a/src/gallium/drivers/nouveau/nvc0/nvc0_context.h
++++ b/src/gallium/drivers/nouveau/nvc0/nvc0_context.h
+@@ -176,6 +176,10 @@
+ struct nvc0_context {
+    struct nouveau_context base;
+ 
++   /* One idle staging allocation. Only uploads have a fence. */
++   struct nouveau_bo *transfer_bo;
++   struct nouveau_fence *transfer_fence;
++
+    struct nouveau_bufctx *bufctx_3d;
+    struct nouveau_bufctx *bufctx;
+    struct nouveau_bufctx *bufctx_cp;
+--- a/src/gallium/drivers/nouveau/nvc0/nvc0_context.c
++++ b/src/gallium/drivers/nouveau/nvc0/nvc0_context.c
+@@ -271,6 +271,8 @@
+       free(pos);
+    }
+ 
++   nouveau_fence_ref(NULL, &nvc0->transfer_fence, nvc0->base.screen);
++   nouveau_bo_ref(NULL, &nvc0->transfer_bo);
+    nouveau_fence_cleanup(&nvc0->base);
+    nouveau_context_destroy(&nvc0->base);
+ }
+--- a/src/gallium/drivers/nouveau/nvc0/nvc0_transfer.c
++++ b/src/gallium/drivers/nouveau/nvc0/nvc0_transfer.c
+@@ -9,6 +9,7 @@
+    uint32_t nblocksx;
+    uint16_t nblocksy;
+    uint16_t nlayers;
++   bool reusable;
+ };
+ 
+ static void
+@@ -443,8 +444,26 @@
+        nvc0->screen->base.drm->version >= 0x01000202)
+       domain |= NOUVEAU_BO_COHERENT;
+ 
+-   ret = nouveau_bo_new(dev, domain, 0, size * tx->nlayers, NULL,
+-                        &tx->rect[1].bo);
++   const uint64_t bytes = (uint64_t)size * tx->nlayers;
++   const unsigned access = usage & (PIPE_MAP_READ | PIPE_MAP_WRITE);
++   tx->reusable = dev->info.type == NV_DEVICE_TYPE_SOC &&
++                  bytes >= 65536 && bytes <= (16u << 20) &&
++                  (access == PIPE_MAP_READ || access == PIPE_MAP_WRITE);
++
++   /* Only a previous upload has a pending copy fence. */
++   if (tx->reusable && nvc0->transfer_bo &&
++       nvc0->transfer_bo->size >= bytes &&
++       nvc0->transfer_bo->size - bytes < 4096 &&
++       (nvc0->transfer_fence != NULL) == (access == PIPE_MAP_WRITE) &&
++       (!nvc0->transfer_fence ||
++        nouveau_fence_signalled(nvc0->transfer_fence))) {
++      tx->rect[1].bo = nvc0->transfer_bo;
++      nvc0->transfer_bo = NULL;
++      nouveau_fence_ref(NULL, &nvc0->transfer_fence, nvc0->base.screen);
++      ret = 0;
++   } else {
++      ret = nouveau_bo_new(dev, domain, 0, bytes, NULL, &tx->rect[1].bo);
++   }
+    if (ret) {
+       pipe_resource_reference(&tx->base.resource, NULL);
+       FREE(tx);
+@@ -476,11 +495,7 @@
+       tx->rect[1].base = 0;
+    }
+ 
+-   if (tx->rect[1].bo->map) {
+-      *ptransfer = &tx->base;
+-      return tx->rect[1].bo->map;
+-   }
+-
++   /* An existing mapping still needs submission and CPU synchronization. */
+    if (usage & PIPE_MAP_READ)
+       flags = NOUVEAU_BO_RD;
+    if (usage & PIPE_MAP_WRITE)
+@@ -526,10 +541,20 @@
+       }
+       NOUVEAU_DRV_STAT(&nvc0->screen->base, tex_transfers_wr, 1);
+ 
++      if (tx->reusable) {
++         nouveau_bo_ref(tx->rect[1].bo, &nvc0->transfer_bo);
++         nouveau_fence_ref(nvc0->base.fence, &nvc0->transfer_fence,
++                           nvc0->base.screen);
++      }
++
+       /* Allow the copies above to finish executing before freeing the source */
+       nouveau_fence_work(nvc0->base.fence,
+                          nouveau_fence_unref_bo, tx->rect[1].bo);
+    } else {
++      if (tx->reusable) {
++         nouveau_bo_ref(tx->rect[1].bo, &nvc0->transfer_bo);
++         nouveau_fence_ref(NULL, &nvc0->transfer_fence, nvc0->base.screen);
++      }
+       nouveau_bo_ref(NULL, &tx->rect[1].bo);
+    }
+    if (tx->base.usage & PIPE_MAP_READ)

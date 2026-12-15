@@ -5,3 +5,6 @@ patches/0004-tegra-forward-scissored-clears.patch
 patches/0005-nvc0-coherent-tiled-soc-images.patch
 patches/0006-nvc0-coherent-screen-storage.patch
 patches/0007-nouveau-coherent-soc-pushbuf.patch
+patches/0008-nvc0-soc-upload-mapping.patch
+patches/0009-nvc0-soc-reuse-staging.patch
+patches/0010-nvc0-cache-repeated-readpixels.patch
