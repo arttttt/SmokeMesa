@@ -116,3 +116,12 @@ opaque use the same shader and alpha 1. Only GL_BLEND differs. Alpha 0.5
 checks a destination-dependent case. The first draw and the untouched
 corner are checked outside timing. Work per sample is constant in pixels.
 This measures GLES drawing and synchronization, not desktop frame rate.
+
+### Uploads
+
+Run `python3 guard.py python3 -u check.py uploads` on the same GPU.
+The first three columns are channels, patch width and row stride in bytes.
+The four medians in microseconds cover a CPU copy, TexSubImage2D, a
+completion wait, then the first textured draw including its wait. These
+are synchronous stage timings. Each case checks all 512 × 512 pixels after
+each of 15 updates, including padding, untouched areas and old contents.

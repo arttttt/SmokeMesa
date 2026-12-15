@@ -45,6 +45,7 @@ parser.add_argument(
     "case",
     choices=[
         "mesh",
+        "uploads",
         "compose",
         "updates",
         "prime",
@@ -869,6 +870,72 @@ def compose():
     g.glDeleteProgram(texture)
 
 
+def uploads():
+    """Time staging and first consumption, checking every output pixel."""
+    from ctypes import memmove
+    from statistics import median
+
+    prog = pipeline(
+        b"""#version 300 es
+        layout(location=0) in vec2 p;
+        void main(){ gl_Position=vec4(p,0.,1.); }""",
+        b"""#version 300 es
+        precision highp float;
+        uniform highp sampler2D s;
+        out vec4 c;
+        void main(){ c=texelFetch(s,ivec2(gl_FragCoord.xy),0); }""",
+    )
+    g.glUniform1i(g.glGetUniformLocation(prog, b"s"), 0)
+    out, fb = target(32)
+    size = 512
+    g.glViewport(0, 0, size, size)
+    result = create_string_buffer(size * size * 4)
+    for fmt, channels in ((R, 4), (0x1907, 3)):
+        for edge, pad in ((size, 0), (size, 16), (128, 16)):
+            tex = u()
+            g.glGenTextures(1, byref(tex))
+            g.glBindTexture(T, tex)
+            g.glTexParameteri(T, 0x2801, 0x2600)
+            g.glTexParameteri(T, 0x2800, 0x2600)
+            g.glTexImage2D(T, 0, fmt, size, size, 0, fmt, B, bytes(size * size * channels))
+            stride = (edge + pad) * channels
+            g.glPixelStorei(0x0CF2, edge + pad)  # UNPACK_ROW_LENGTH
+            stage = create_string_buffer(stride * edge)
+            expected = bytearray(bytes((0, 0, 0, 255 if channels == 3 else 0)) * size * size)
+            times = []
+            for frame in range(15):
+                x = (frame % (size // edge)) * edge
+                y = ((frame // 4) % (size // edge)) * edge
+                color = bytes((7 + frame * 13, 146 - frame * 7, frame * 9, 255))
+                source = (color[:channels] * edge + b"\xfa" * (channels * pad)) * edge
+                g.glFinish()
+                a = time.perf_counter_ns()
+                memmove(stage, source, len(source))
+                b = time.perf_counter_ns()
+                g.glTexSubImage2D(T, 0, x, y, edge, edge, fmt, B, stage)
+                c = time.perf_counter_ns()
+                g.glFinish()
+                d0 = time.perf_counter_ns()
+                g.glDrawArrays(4, 0, 6)
+                g.glFinish()
+                end = time.perf_counter_ns()
+                if frame >= 3:
+                    times.append((b-a, c-b, d0-c, end-d0))
+                row = color * edge
+                for j in range(y, y + edge):
+                    index = (j * size + x) * 4
+                    expected[index:index + len(row)] = row
+                g.glReadPixels(0, 0, size, size, R, B, result)
+                assert not g.glGetError()
+                assert result.raw == expected, (channels, edge, pad, frame)
+            print("upload-us", channels, edge, stride,
+                  *(round(median(t) / 1000, 1) for t in zip(*times)))
+            g.glPixelStorei(0x0CF2, 0)
+            g.glDeleteTextures(1, byref(tex))
+    delete(out, fb)
+    g.glDeleteProgram(prog)
+
+
 def mesh():
     prog = pipeline(
         b"attribute vec2 p; void main(){gl_Position=vec4(p,0.,1.);}",
@@ -1014,6 +1081,7 @@ def updates():
 
 {
     "mesh": mesh,
+    "uploads": uploads,
     "compose": compose,
     "updates": updates,
     "prime": prime,
