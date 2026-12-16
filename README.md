@@ -27,6 +27,16 @@ anything to either branch. Preparation writes disposable sources under
 Keep edits in the patch queue. Run `./build.sh` for the interactive menu.
 With no arguments outside a terminal it checks the queue.
 
+Each directory under [patches/](patches/) groups a related series.
+The root [series](series) file lists patches in application order, with
+blank lines between groups. Numbers are stable identifiers and may have
+gaps. The builder never sorts or scans directories.
+
+Use a number above the highest one in the repository. Add the path after its
+dependencies in the appropriate block of `series`. Start a new directory
+and block for a new topic. Commit both the patch and the list before
+running `./build.sh --check`.
+
 ## Build for Debian armhf
 
 Use a Linux build host with Git, Bash, rsync, tar, Clang, LLD, LLVM tools,

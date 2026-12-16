@@ -53,8 +53,15 @@ echo "Patches $revision"
 export GIT_INDEX_FILE="$tmp/index"
 git read-tree "$base"
 count=0
+# Older revisions keep patches directly under patches/.
+patch_path='^patches/([a-zA-Z0-9][a-zA-Z0-9_-]*/)?[a-zA-Z0-9._-]+\.patch$'
 while IFS= read -r patch || [[ -n "$patch" ]]; do
-    [[ "$patch" =~ ^patches/[a-zA-Z0-9._-]+\.patch$ && -f "$tmp/$patch" && ! -L "$tmp/$patch" ]]
+    [[ -z "$patch" || "$patch" == \#* ]] && continue
+    if [[ ! "$patch" =~ $patch_path || ! -f "$tmp/$patch" || -L "$tmp/$patch" ||
+          -L "$tmp/patches" || -L "$tmp/${patch%/*}" ]]; then
+        echo "Invalid or missing patch: $patch" >&2
+        exit 1
+    fi
     echo "$patch"
     git apply --cached --whitespace=error-all "$tmp/$patch"
     count=$((count + 1))
