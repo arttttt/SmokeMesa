@@ -1,13 +1,59 @@
-Subject: [PATCH] nvc0: use coherent mappings for write-only SoC texture transfers
+From: arttttt <artem-bambalov@yandex.ru>
+Subject: [PATCH] nvc0: Reuse coherent upload staging buffers on SoCs
 
-The private linear source of a texture upload is written once by the
-CPU, then consumed by the GPU. Request a coherent mapping on SoCs to
-avoid synchronizing each page of this temporary allocation. Keep
-readable transfers cacheable and preserve GPU ordering and lifetime.
+Request coherent mappings for write-only texture uploads and keep
+readable transfers cacheable. Retain one staging allocation of at
+most 16 MiB per context. Never share it between outstanding maps
+or transfer directions.
 
+Check the copy fence before borrowing the upload reference. Allocate
+again if the buffer is busy or unsuitable. Always use BO_MAP to
+submit readback copies and synchronize CPU access.
+Original-commit: bba9e4b6a0725bd9aac489bf7fc2a7be2f8fc43a (0008)
+Original-commit: bba9e4b6a0725bd9aac489bf7fc2a7be2f8fc43a (0009)
+Assisted-by: LLM
+
+diff --git a/src/gallium/drivers/nouveau/nvc0/nvc0_context.c b/src/gallium/drivers/nouveau/nvc0/nvc0_context.c
+index 31a33b46ab11a7c54a465e2412dca1335665e0dd..4f2e7d26930e55f20122b6b0a65529df401b8d76 100644
+--- a/src/gallium/drivers/nouveau/nvc0/nvc0_context.c
++++ b/src/gallium/drivers/nouveau/nvc0/nvc0_context.c
+@@ -271,6 +271,8 @@ nvc0_destroy(struct pipe_context *pipe)
+       free(pos);
+    }
+ 
++   nouveau_fence_ref(NULL, &nvc0->transfer_fence, nvc0->base.screen);
++   nouveau_bo_ref(NULL, &nvc0->transfer_bo);
+    nouveau_fence_cleanup(&nvc0->base);
+    nouveau_context_destroy(&nvc0->base);
+ }
+diff --git a/src/gallium/drivers/nouveau/nvc0/nvc0_context.h b/src/gallium/drivers/nouveau/nvc0/nvc0_context.h
+index 3c0f4ba28efe3ccf13e656da920bb02c1eb59d54..99c7af27d1cb12d9f4dfa286fdfe148d15b85b26 100644
+--- a/src/gallium/drivers/nouveau/nvc0/nvc0_context.h
++++ b/src/gallium/drivers/nouveau/nvc0/nvc0_context.h
+@@ -176,6 +176,10 @@ struct nvc0_resident {
+ struct nvc0_context {
+    struct nouveau_context base;
+ 
++   /* One idle staging allocation. Only uploads have a fence. */
++   struct nouveau_bo *transfer_bo;
++   struct nouveau_fence *transfer_fence;
++
+    struct nouveau_bufctx *bufctx_3d;
+    struct nouveau_bufctx *bufctx;
+    struct nouveau_bufctx *bufctx_cp;
+diff --git a/src/gallium/drivers/nouveau/nvc0/nvc0_transfer.c b/src/gallium/drivers/nouveau/nvc0/nvc0_transfer.c
+index 7a2531e68e17e08722610ee116cc90237082d7e4..5ad92699782959952ebc38b809000c0abcf5068a 100644
 --- a/src/gallium/drivers/nouveau/nvc0/nvc0_transfer.c
 +++ b/src/gallium/drivers/nouveau/nvc0/nvc0_transfer.c
-@@ -437,8 +437,14 @@
+@@ -9,6 +9,7 @@ struct nvc0_transfer {
+    uint32_t nblocksx;
+    uint16_t nblocksy;
+    uint16_t nlayers;
++   bool reusable;
+ };
+ 
+ static void
+@@ -437,8 +438,32 @@ nvc0_miptree_transfer_map(struct pipe_context *pctx,
  
     size = tx->base.layer_stride;
  
@@ -19,8 +65,60 @@ readable transfers cacheable and preserve GPU ordering and lifetime.
 +       nvc0->screen->base.drm->version >= 0x01000202)
 +      domain |= NOUVEAU_BO_COHERENT;
 +
-+   ret = nouveau_bo_new(dev, domain, 0, size * tx->nlayers, NULL,
-+                        &tx->rect[1].bo);
++   const uint64_t bytes = (uint64_t)size * tx->nlayers;
++   const unsigned access = usage & (PIPE_MAP_READ | PIPE_MAP_WRITE);
++   tx->reusable = dev->info.type == NV_DEVICE_TYPE_SOC &&
++                  bytes >= 65536 && bytes <= (16u << 20) &&
++                  (access == PIPE_MAP_READ || access == PIPE_MAP_WRITE);
++
++   /* Only a previous upload has a pending copy fence. */
++   if (tx->reusable && nvc0->transfer_bo &&
++       nvc0->transfer_bo->size >= bytes &&
++       nvc0->transfer_bo->size - bytes < 4096 &&
++       (nvc0->transfer_fence != NULL) == (access == PIPE_MAP_WRITE) &&
++       (!nvc0->transfer_fence ||
++        nouveau_fence_signalled(nvc0->transfer_fence))) {
++      tx->rect[1].bo = nvc0->transfer_bo;
++      nvc0->transfer_bo = NULL;
++      nouveau_fence_ref(NULL, &nvc0->transfer_fence, nvc0->base.screen);
++      ret = 0;
++   } else {
++      ret = nouveau_bo_new(dev, domain, 0, bytes, NULL, &tx->rect[1].bo);
++   }
     if (ret) {
        pipe_resource_reference(&tx->base.resource, NULL);
        FREE(tx);
+@@ -470,11 +495,7 @@ nvc0_miptree_transfer_map(struct pipe_context *pctx,
+       tx->rect[1].base = 0;
+    }
+ 
+-   if (tx->rect[1].bo->map) {
+-      *ptransfer = &tx->base;
+-      return tx->rect[1].bo->map;
+-   }
+-
++   /* An existing mapping still needs submission and CPU synchronization. */
+    if (usage & PIPE_MAP_READ)
+       flags = NOUVEAU_BO_RD;
+    if (usage & PIPE_MAP_WRITE)
+@@ -520,10 +541,20 @@ nvc0_miptree_transfer_unmap(struct pipe_context *pctx,
+       }
+       NOUVEAU_DRV_STAT(&nvc0->screen->base, tex_transfers_wr, 1);
+ 
++      if (tx->reusable) {
++         nouveau_bo_ref(tx->rect[1].bo, &nvc0->transfer_bo);
++         nouveau_fence_ref(nvc0->base.fence, &nvc0->transfer_fence,
++                           nvc0->base.screen);
++      }
++
+       /* Allow the copies above to finish executing before freeing the source */
+       nouveau_fence_work(nvc0->base.fence,
+                          nouveau_fence_unref_bo, tx->rect[1].bo);
+    } else {
++      if (tx->reusable) {
++         nouveau_bo_ref(tx->rect[1].bo, &nvc0->transfer_bo);
++         nouveau_fence_ref(NULL, &nvc0->transfer_fence, nvc0->base.screen);
++      }
+       nouveau_bo_ref(NULL, &tx->rect[1].bo);
+    }
+    if (tx->base.usage & PIPE_MAP_READ)

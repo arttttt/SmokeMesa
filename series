@@ -6,11 +6,9 @@ patches/0005-nvc0-coherent-tiled-soc-images.patch
 patches/0006-nvc0-coherent-screen-storage.patch
 patches/0007-nouveau-coherent-soc-pushbuf.patch
 patches/0008-nvc0-soc-upload-mapping.patch
-patches/0009-nvc0-soc-reuse-staging.patch
 patches/0010-nvc0-cache-repeated-readpixels.patch
 patches/0011-nouveau-coherent-soc-geometry.patch
 patches/0012-nouveau-cache-full-geometry-reads.patch
-patches/0013-nouveau-reuse-geometry-cache-for-ranges.patch
 patches/0014-nvc0-negotiate-native-image-l2.patch
 patches/0015-nouveau-stage-static-gart-l2-uploads.patch
 patches/0016-egl-wayland-initial-feedback.patch

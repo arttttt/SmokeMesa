@@ -1,30 +1,33 @@
-Subject: [PATCH] nouveau: cache synchronized full reads of write-combined geometry
+From: arttttt <artem-bambalov@yandex.ru>
+Subject: [PATCH] nouveau: Cache synchronized geometry reads and reuse valid ranges
 
-Reading a dedicated write-combined object from the CPU can be very
-slow on non-snooping SoCs. For a full read, use the existing buffer
-cache and copy engine. Leave small, non-blocking, explicit direct and
-read/write maps alone. Never change GPU addresses or replace storage
-behind another context.
+Use the copy engine for a blocking full read of a dedicated
+write-combined geometry buffer. Populate the cache lazily and use
+an existing valid copy for subranges. The transfer helper already
+copies the bytes, so avoid a second full copy.
 
-Track only the dedicated objects selected by the static geometry
-policy. The first read populates the cache lazily. CPU writes and
-buffer copies must mark it dirty just like other GPU writes. Do not
-rely on GPU_WRITING, which can be cleared by a subsequent draw.
-nouveau_transfer_read already copies the bytes to the cache.
+For ordinary updates, wait on the real BO, edit the cached range
+and copy that range back at unmap. Respect direct, persistent,
+nonblocking, explicit flush and unsynchronized access. Track dirty
+state across CPU and GPU writes, including buffer copies. Keep
+GPU addresses stable across contexts.
+Original-commit: 4307cedea6d91879307d3745d69a0d964e8809a7 (0012)
+Original-commit: 0e63cba1e03ad62ed873802c6b93630c484731a6 (0013)
+Assisted-by: LLM
 
---- a/src/gallium/drivers/nouveau/nouveau_buffer.h
-+++ b/src/gallium/drivers/nouveau/nouveau_buffer.h
-@@ -20,6 +20,7 @@
- #define NOUVEAU_BUFFER_STATUS_GPU_READING (1 << 0)
- #define NOUVEAU_BUFFER_STATUS_GPU_WRITING (1 << 1)
- #define NOUVEAU_BUFFER_STATUS_DIRTY       (1 << 2)
-+#define NOUVEAU_BUFFER_STATUS_WC_GEOMETRY (1 << 3)
- #define NOUVEAU_BUFFER_STATUS_USER_PTR    (1 << 6)
- #define NOUVEAU_BUFFER_STATUS_USER_MEMORY (1 << 7)
- 
+diff --git a/src/gallium/drivers/nouveau/nouveau_buffer.c b/src/gallium/drivers/nouveau/nouveau_buffer.c
+index bacc44549f846ef1f71faae41250cf927ae18e5d..c0fb450431b243e62ebe2917c7ce3414c3621809 100644
 --- a/src/gallium/drivers/nouveau/nouveau_buffer.c
 +++ b/src/gallium/drivers/nouveau/nouveau_buffer.c
-@@ -75,6 +75,9 @@
+@@ -15,6 +15,7 @@ struct nouveau_transfer {
+    struct pipe_transfer base;
+ 
+    uint8_t *map;
++   uint8_t *wc_dst;
+    struct nouveau_bo *bo;
+    struct nouveau_mm_allocation *mm;
+    uint32_t offset;
+@@ -75,6 +76,9 @@ nouveau_buffer_allocate(struct nouveau_screen *screen,
                                            &buf->bo, &buf->offset, flags);
        if (!buf->bo)
           return false;
@@ -34,7 +37,15 @@ nouveau_transfer_read already copies the bytes to the cache.
        NOUVEAU_DRV_STAT(screen, buf_obj_current_bytes_sys, buf->base.width0);
     } else {
        assert(domain == 0);
-@@ -344,10 +347,8 @@
+@@ -303,6 +307,7 @@ nouveau_buffer_transfer_init(struct nouveau_transfer *tx,
+ 
+    tx->bo = NULL;
+    tx->map = NULL;
++   tx->wc_dst = NULL;
+ }
+ 
+ static inline void
+@@ -344,10 +349,8 @@ nouveau_buffer_cache(struct nouveau_context *nv, struct nv04_resource *buf)
        return false;
  
     ret = nouveau_transfer_read(nv, &tx);
@@ -46,36 +57,59 @@ nouveau_transfer_read already copies the bytes to the cache.
     nouveau_buffer_transfer_del(nv, &tx);
     return ret;
  }
-@@ -469,6 +470,18 @@
+@@ -469,6 +472,24 @@ nouveau_buffer_transfer_map(struct pipe_context *pipe,
  
     /* At this point, buf->domain == GART */
  
-+   /* Avoid reading a whole write-combined mapping on the CPU. Request
-+    * the cache only for a blocking full read. Fall back to the original
-+    * map if the staging allocation or the transfer failed.
++   /* Only a blocking full read may allocate or refresh the cache.
++    * Small reads can still use an existing, valid copy.
 +    */
-+   if ((buf->status & NOUVEAU_BUFFER_STATUS_WC_GEOMETRY) &&
-+       (usage & PIPE_MAP_READ) &&
-+       !(usage & (PIPE_MAP_WRITE | PIPE_MAP_UNSYNCHRONIZED |
-+                  PIPE_MAP_DONTBLOCK | PIPE_MAP_DIRECTLY | PIPE_MAP_PERSISTENT)) &&
-+       box->x == 0 && box->width == resource->width0 &&
-+       nouveau_buffer_cache(nv, buf))
-+      return buf->data;
++   const bool cacheable = (buf->status & NOUVEAU_BUFFER_STATUS_WC_GEOMETRY) &&
++      !(usage & (PIPE_MAP_UNSYNCHRONIZED | PIPE_MAP_DONTBLOCK |
++                 PIPE_MAP_DIRECTLY | PIPE_MAP_PERSISTENT | PIPE_MAP_COHERENT |
++                 PIPE_MAP_THREAD_SAFE | PIPE_MAP_FLUSH_EXPLICIT));
++   const bool cached = cacheable && buf->data &&
++      !(buf->status & NOUVEAU_BUFFER_STATUS_DIRTY);
++
++   if (cacheable && (usage & PIPE_MAP_READ_WRITE) == PIPE_MAP_READ) {
++      if (cached)
++         return buf->data + box->x;
++      if (box->x == 0 && box->width == resource->width0 &&
++          nouveau_buffer_cache(nv, buf))
++         return buf->data;
++   }
 +
     if (nouveau_buffer_should_discard(buf, usage)) {
        int ref = buf->base.reference.count - 1;
        nouveau_buffer_reallocate(nv->screen, buf, buf->domain);
-@@ -568,6 +581,9 @@
+@@ -491,6 +512,14 @@ nouveau_buffer_transfer_map(struct pipe_context *pipe,
+    }
+    map = (uint8_t *)buf->bo->map + buf->offset + box->x;
+ 
++   /* Keep the normal wait for CPU writes. Update the real storage
++    * at unmap without reading from a write-combined mapping.
++    */
++   if (cached && (usage & PIPE_MAP_WRITE)) {
++      tx->wc_dst = map;
++      return buf->data + box->x;
++   }
++
+    /* using kernel fences only if !buf->mm */
+    if ((usage & PIPE_MAP_UNSYNCHRONIZED) || !buf->mm)
+       return map;
+@@ -568,6 +597,11 @@ nouveau_buffer_transfer_unmap(struct pipe_context *pipe,
     struct nouveau_transfer *tx = nouveau_transfer(transfer);
  
     if (tx->base.usage & PIPE_MAP_WRITE) {
-+      if (buf->status & NOUVEAU_BUFFER_STATUS_WC_GEOMETRY)
++      if (tx->wc_dst)
++         memcpy(tx->wc_dst, buf->data + tx->base.box.x, tx->base.box.width);
++      else if (buf->status & NOUVEAU_BUFFER_STATUS_WC_GEOMETRY)
 +         buf->status |= NOUVEAU_BUFFER_STATUS_DIRTY;
 +
        if (!(tx->base.usage & PIPE_MAP_FLUSH_EXPLICIT)) {
           if (tx->map)
              nouveau_transfer_write(nv, tx, 0, tx->base.box.width);
-@@ -605,6 +621,8 @@
+@@ -605,6 +639,8 @@ nouveau_copy_buffer(struct nouveau_context *nv,
                      src->bo, src->offset + srcx, src->domain, size);
  
        dst->status |= NOUVEAU_BUFFER_STATUS_GPU_WRITING;
@@ -83,4 +117,16 @@ nouveau_transfer_read already copies the bytes to the cache.
 +         dst->status |= NOUVEAU_BUFFER_STATUS_DIRTY;
        nouveau_fence_ref(nv->fence, &dst->fence, nv->screen);
        nouveau_fence_ref(nv->fence, &dst->fence_wr, nv->screen);
+ 
+diff --git a/src/gallium/drivers/nouveau/nouveau_buffer.h b/src/gallium/drivers/nouveau/nouveau_buffer.h
+index fa687941006e08924ed703be1f7251aec9842096..b25902fdb213c25ee3171d85ba9f1535d33b5311 100644
+--- a/src/gallium/drivers/nouveau/nouveau_buffer.h
++++ b/src/gallium/drivers/nouveau/nouveau_buffer.h
+@@ -20,6 +20,7 @@ struct nouveau_bo;
+ #define NOUVEAU_BUFFER_STATUS_GPU_READING (1 << 0)
+ #define NOUVEAU_BUFFER_STATUS_GPU_WRITING (1 << 1)
+ #define NOUVEAU_BUFFER_STATUS_DIRTY       (1 << 2)
++#define NOUVEAU_BUFFER_STATUS_WC_GEOMETRY (1 << 3)
+ #define NOUVEAU_BUFFER_STATUS_USER_PTR    (1 << 6)
+ #define NOUVEAU_BUFFER_STATUS_USER_MEMORY (1 << 7)
  
