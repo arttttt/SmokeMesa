@@ -27,15 +27,19 @@ anything to either branch. Preparation writes disposable sources under
 Keep edits in the patch queue. Run `./build.sh` for the interactive menu.
 With no arguments outside a terminal it checks the queue.
 
-Each directory under [patches/](patches/) groups a related series.
-The root [series](series) file lists patches in application order, with
-blank lines between groups. Numbers are stable identifiers and may have
-gaps. The builder never sorts or scans directories.
+Keep each feature in its own directory under [patches/](patches/).
+Each series starts at `0001`. To add a patch, increment the highest number
+in that directory only. Keep the numbers of existing patches when a gap
+opens. Refer to a patch by its full path or by series and local number,
+for example `tegra-clear/0001`.
 
-Use a number above the highest one in the repository. Add the path after its
-dependencies in the appropriate block of `series`. Start a new directory
-and block for a new topic. Commit both the patch and the list before
-running `./build.sh --check`.
+The root [series](series) file sets the application order across features.
+List each path after its dependencies and separate feature blocks with a
+blank line. The builder reads the file in order without sorting the names.
+For a new feature, add a directory and a corresponding block. Commit the
+patches and `series` together.
+
+Run `./build.sh --check` on the committed revision.
 
 ## Build for Debian armhf
 
@@ -100,11 +104,12 @@ recipe commit and matching build dependencies.
 
 ## Graphics checks
 
-The first entry carries [Mesa !45355](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45355).
-The next three address coherent GART slab mappings, explicit block-linear
-scanout and clipped clears. Patches 0005 and 0006 request coherent mappings
-for tiled images and internal NVC0 storage allocated in GART on supported
-SoCs. This reduces repeated cache maintenance on command submission.
+The [Tegra clear series](patches/tegra-clear/) includes
+[Mesa !45355](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45355)
+and forwards clipped clears. [KMS modifier negotiation](patches/tegra-modifiers/)
+covers block-linear scanout. The [GART coherency series](patches/gart-coherency/)
+requests coherent mappings for slabs, tiled images, internal NVC0 storage
+and command buffers on supported SoCs.
 
 The desktop build enables GLES 1 for EGL configuration selection. GTK 4.18
 omits `EGL_RENDERABLE_TYPE`, whose default requires the ES 1 bit. Without

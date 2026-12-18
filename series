@@ -1,27 +1,31 @@
-patches/soc-rendering/0001-tegra-unwrap-framebuffer-and-clear-surfaces.patch
-patches/soc-rendering/0002-nouveau-coherent-soc-slabs.patch
-patches/soc-rendering/0003-tegra-block-linear-aliases.patch
-patches/soc-rendering/0004-tegra-forward-scissored-clears.patch
-patches/soc-rendering/0005-nvc0-coherent-tiled-soc-images.patch
-patches/soc-rendering/0006-nvc0-coherent-screen-storage.patch
-patches/soc-rendering/0007-nouveau-coherent-soc-pushbuf.patch
+patches/tegra-clear/0001-tegra-unwrap-framebuffer-and-clear-surfaces.patch
+patches/tegra-clear/0002-tegra-forward-scissored-clears.patch
 
-patches/transfers/0008-nvc0-soc-transfer-staging.patch
-patches/transfers/0010-nvc0-cache-repeated-readpixels.patch
+patches/tegra-modifiers/0001-tegra-block-linear-aliases.patch
 
-patches/geometry/0011-nouveau-coherent-soc-geometry.patch
-patches/geometry/0012-nouveau-cache-geometry.patch
+patches/gart-coherency/0001-nouveau-coherent-soc-slabs.patch
+patches/gart-coherency/0002-nvc0-coherent-tiled-soc-images.patch
+patches/gart-coherency/0003-nvc0-coherent-screen-storage.patch
+patches/gart-coherency/0004-nouveau-coherent-soc-pushbuf.patch
 
-patches/nouveau-l2/0014-nvc0-negotiate-native-image-l2.patch
-patches/nouveau-l2/0015-nouveau-stage-static-gart-l2-uploads.patch
+patches/upload-staging/0001-nvc0-soc-transfer-staging.patch
 
-patches/wayland/0016-egl-wayland-initial-feedback.patch
+patches/readpixels-cache/0001-nvc0-cache-repeated-readpixels.patch
 
-patches/nir/0017-nir-reserve-clone-map.patch
+patches/static-geometry/0001-nouveau-coherent-soc-geometry.patch
+patches/static-geometry/0002-nouveau-cache-geometry.patch
 
-patches/tegra-lifetime/0018-tegra-balance-sampler-view-references.patch
-patches/tegra-lifetime/0019-tegra-release-display-handle.patch
-patches/tegra-lifetime/0020-tegra-close-screen-fds.patch
+patches/nouveau-l2/0001-nvc0-negotiate-native-image-l2.patch
+patches/nouveau-l2/0002-nouveau-stage-static-gart-l2-uploads.patch
 
-patches/device-loss/0021-tegra-drop-unsupported-context-hooks.patch
-patches/device-loss/0022-nouveau-report-device-and-channel-loss.patch
+patches/wayland-feedback/0001-egl-wayland-initial-feedback.patch
+
+patches/nir-clone/0001-nir-reserve-clone-map.patch
+
+patches/sampler-lifetime/0001-tegra-balance-sampler-view-references.patch
+
+patches/tegra-handle-lifetime/0001-tegra-release-display-handle.patch
+patches/tegra-handle-lifetime/0002-tegra-close-screen-fds.patch
+
+patches/device-loss/0001-tegra-drop-unsupported-context-hooks.patch
+patches/device-loss/0002-nouveau-report-device-and-channel-loss.patch

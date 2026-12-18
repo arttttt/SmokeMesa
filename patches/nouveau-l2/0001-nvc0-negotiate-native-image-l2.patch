@@ -4,8 +4,9 @@ Use the downstream GETPARAM contract. Never assume that GEM_NEW
 success implies support. Leave explicit modifier, shared, imported, video,
 linear and scanout paths alone. The hint affects allocation only.
 
-Requires SmokeMainline 0024 for caching. Ordinary GART works unchanged
-when the feature query or an individual hint is declined.
+Caching requires kernel support for NOUVEAU_GETPARAM_GART_L2.
+Ordinary GART works unchanged when the feature query or an individual
+hint is declined.
 
 --- a/include/drm-uapi/nouveau_drm.h
 +++ b/include/drm-uapi/nouveau_drm.h
