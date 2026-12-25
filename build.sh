@@ -88,3 +88,9 @@ printf 'mesa %s %s\npatches %s\ntree %s\n' "$tag" "$base" "$revision" "$tree" > 
 echo "Source $out/src"
 [[ $action == --build ]] || exit 0
 bash "$tmp/scripts/runtime.sh" "$out" "$profile" "$tag"
+# Each recipe takes about a gigabyte. Keep the last one that built.
+for old in .smoke/*/*/; do
+    [[ $old =~ ^\.smoke/[0-9a-f]{40}/[0-9a-f]{40}/$ && $PWD/$old != "$out/" && ! -d ${old}in-use ]] || continue
+    rm -rf -- "$old"
+    rmdir --ignore-fail-on-non-empty "${old%/*/}"
+done

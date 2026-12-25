@@ -24,6 +24,7 @@ The check loads the base into a temporary Git index and applies the
 series in order. It prints the resulting tree ID without committing
 anything to either branch. Preparation writes disposable sources under
 `.smoke/<recipe>/<base>/src` and refreshes that directory on each run.
+A successful `--build` removes the directories of other recipes.
 Keep edits in the patch queue. Run `./build.sh` for the interactive menu.
 With no arguments outside a terminal it checks the queue.
 
